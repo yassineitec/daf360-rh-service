@@ -15,6 +15,8 @@ public class PayslipBatchResultDto {
     private int errorCount;
     private int unidentifiedCount;
     private int duplicateCount;
+    /** Matricule read by OCR whose employee name is not on the page — not uploaded. */
+    private int toVerifyCount;
 
     /** One entry per page, in page order — what the UI renders as the processing report. */
     private List<PayslipPageResultDto> details;

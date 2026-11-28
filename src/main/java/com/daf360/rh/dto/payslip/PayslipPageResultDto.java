@@ -17,7 +17,10 @@ public class PayslipPageResultDto {
     /** The matched employee's Users.fullName, or null when matricule is null/unmatched. */
     private String employeeFullName;
 
-    /** SUCCESS | ERROR | UNIDENTIFIED | DUPLICATE — see PayslipBatchService. */
+    /** TEXT (the page's own text) | OCR (page printed as drawings) — null when no matricule was found. */
+    private String readBy;
+
+    /** SUCCESS | ERROR | UNIDENTIFIED | DUPLICATE | TO_VERIFY — see PayslipBatchService. */
     private String status;
 
     /** SharePoint URL of the uploaded single-page PDF, or null when not uploaded. */
