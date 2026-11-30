@@ -52,11 +52,18 @@ public class PayslipBatchService {
     public static final String STATUS_ERROR        = "ERROR";
     public static final String STATUS_UNIDENTIFIED = "UNIDENTIFIED";
     public static final String STATUS_DUPLICATE    = "DUPLICATE";
+    /** Matricule read by OCR, but the matched employee's name is not on the page: not uploaded. */
+    public static final String STATUS_TO_VERIFY    = "TO_VERIFY";
+
+    /** How the matricule was read — see {@link PayslipPageResultDto#getReadBy()}. */
+    public static final String READ_BY_TEXT = "TEXT";
+    public static final String READ_BY_OCR  = "OCR";
 
     private final EmployeeProfileRepository   profileRepository;
     private final EmployeeFolderResolver      employeeFolderResolver;
     private final SharePointLocationService   locationService;
     private final GraphSharePointService      graphSharePointService;
+    private final PayslipOcrService           ocrService;
 
     /**
      * @param pdfBytes    the monthly batch PDF, one payslip per page
@@ -87,8 +94,9 @@ public class PayslipBatchService {
             long unidentified = count(results, STATUS_UNIDENTIFIED);
             long duplicate    = count(results, STATUS_DUPLICATE);
             long error        = count(results, STATUS_ERROR);
-            log.info("PayslipBatch termine: success={}, error={}, unidentified={}, duplicate={}",
-                    success, error, unidentified, duplicate);
+            long toVerify     = count(results, STATUS_TO_VERIFY);
+            log.info("PayslipBatch termine: success={}, error={}, unidentified={}, duplicate={}, toVerify={}",
+                    success, error, unidentified, duplicate, toVerify);
 
             return PayslipBatchResultDto.builder()
                     .totalPages(totalPages)
@@ -96,6 +104,7 @@ public class PayslipBatchService {
                     .errorCount((int) error)
                     .unidentifiedCount((int) unidentified)
                     .duplicateCount((int) duplicate)
+                    .toVerifyCount((int) toVerify)
                     .details(results)
                     .build();
         }
@@ -107,13 +116,21 @@ public class PayslipBatchService {
         PayslipPageResultDto.PayslipPageResultDtoBuilder result =
                 PayslipPageResultDto.builder().pageNumber(pageNumber);
         try {
-            String matricule = extractMatricule(document, pageNumber);
-            result.matricule(matricule);
+            // 1) The page's own text (PDF exported by the payroll software).
+            String matricule = PayslipMatriculeExtractor.extract(pageText(document, pageNumber));
+            String ocrText = null;
+            // 2) Only if that found nothing: OCR of the rendered page (PDF printed as drawings).
+            if (matricule == null) {
+                ocrText = ocrService.readPage(document, pageIndex).orElse(null);
+                matricule = PayslipMatriculeExtractor.extract(ocrText);
+            }
+            boolean readByOcr = ocrText != null && matricule != null;
+            result.matricule(matricule).readBy(matricule == null ? null : (readByOcr ? READ_BY_OCR : READ_BY_TEXT));
 
             if (matricule == null) {
-                log.warn("PayslipBatch page {}: aucun matricule trouve", pageNumber);
+                log.warn("PayslipBatch page {}: aucun matricule trouve (texte puis OCR)", pageNumber);
                 return result.status(STATUS_UNIDENTIFIED)
-                        .errorMessage("Matricule non trouve dans le texte de la page")
+                        .errorMessage("Matricule non trouve, ni dans le texte de la page ni par OCR")
                         .build();
             }
 
@@ -138,6 +155,16 @@ public class PayslipBatchService {
             String fullName = employeeFolderResolver.fullNameOf(employee.getUserId());
             result.employeeFullName(fullName);
 
+            // A misread OCR digit must never send a payslip to someone else's folder.
+            if (readByOcr && !PayslipNameMatcher.nameAppearsIn(fullName, ocrText)) {
+                log.warn("PayslipBatch page {}: matricule {} lu par OCR mais le nom du collaborateur " +
+                        "n'apparait pas sur la page — non depose", pageNumber, matricule);
+                return result.status(STATUS_TO_VERIFY)
+                        .errorMessage("Matricule '" + matricule + "' lu par OCR, mais le nom du collaborateur "
+                                + "correspondant n'apparait pas sur la page : bulletin non depose, a verifier")
+                        .build();
+            }
+
             byte[] pageBytes = extractSinglePage(document, pageIndex);
             String sharePointUrl = uploadPayslip(employee, fullName, pageBytes,
                     periodYear, periodMonth, pageNumber);
@@ -154,15 +181,14 @@ public class PayslipBatchService {
 
     /**
      * Text of one page, in VISUAL reading order (see {@link PayslipMatriculeExtractor} for why
-     * that matters), then the matricule pulled out of it.
+     * that matters). Empty for a page printed as drawings — the OCR fallback then takes over.
      */
-    private String extractMatricule(PDDocument document, int pageNumber) throws IOException {
+    private String pageText(PDDocument document, int pageNumber) throws IOException {
         PDFTextStripper stripper = new PDFTextStripper();
         stripper.setSortByPosition(true);
         stripper.setStartPage(pageNumber);
         stripper.setEndPage(pageNumber);
-        String pageText = stripper.getText(document);
-        return PayslipMatriculeExtractor.extract(pageText);
+        return stripper.getText(document);
     }
 
     /** Copies one page into a brand-new single-page PDF and serialises it. */
