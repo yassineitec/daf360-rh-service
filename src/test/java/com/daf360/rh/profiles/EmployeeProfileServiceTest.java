@@ -67,6 +67,7 @@ class EmployeeProfileServiceTest {
     @Mock NationalityRepository       nationalityRepo;
     @Mock WorkingTimeRegimeRepository regimeRepo;
     @Mock com.daf360.rh.lists.ConfigurableListService configurableListService;
+    @Mock com.daf360.rh.security.ProfileAccess profileAccess;
 
     @InjectMocks EmployeeProfileService service;
 

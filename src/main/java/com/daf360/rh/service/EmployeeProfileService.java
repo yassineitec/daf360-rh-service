@@ -35,12 +35,16 @@ public class EmployeeProfileService {
     private static final ZoneId PARIS = ZoneId.of("Europe/Paris");
 
     /**
-     * Permission codes that grant access to sensitive PII and financial fields.
+     * Edit codes that may WRITE the sensitive PII and financial fields — together with the
+     * right to READ them (canWriteSensitive). Reading is ProfileAccess.canReadSensitive:
+     * RH_VIEW_PROFILE_SENSITIVE only since 2026-12-01, these codes alone no longer show them.
+     * VIEW_CANDIDATES used to be here and leaked IBAN / CIN / passport.
      */
     private static final Set<String> SENSITIVE_PERMISSIONS =
             Set.of("HR_UPDATE_PROFILE", "HR_CREATE_PROFILE", "HR_ARCHIVE_PROFILE",
-                   "HR_ADMIN_ROLES", "VIEW_CANDIDATES");
+                   "HR_ADMIN_ROLES");
 
+    private final com.daf360.rh.security.ProfileAccess profileAccess;
     private final EmployeeProfileRepository profileRepository;
     private final EmployeeProfileMapper     mapper;
     private final AuditService              auditService;
@@ -192,7 +196,7 @@ public class EmployeeProfileService {
         EmployeeProfile profile = findOrThrow(id);
 
         // Guard sensitive fields — only HR_MANAGER / FINANCE_OFFICER may update them
-        if (!hasSensitiveAccess(auth)) {
+        if (!canWriteSensitive(profile, auth)) {
             dto.setIban(null);
             dto.setBankAccountNumber(null);
             dto.setRib(null);
@@ -256,7 +260,7 @@ public class EmployeeProfileService {
         // Bank is sensitive — the guard above always nulls dto.bankId for non-privileged
         // callers, so only treat null as "clear" when the caller actually has sensitive
         // access; otherwise an unrelated field-only edit would silently wipe the bank link.
-        if (hasSensitiveAccess(auth)) {
+        if (canWriteSensitive(profile, auth)) {
             if (dto.getBankId() != null) {
                 bankRepo.findById(dto.getBankId()).ifPresent(profile::setBank);
             } else {
@@ -264,8 +268,8 @@ public class EmployeeProfileService {
             }
         }
 
-        if (dto.getSalaireNetCandidat() != null) profile.setSalaireNetCandidat(dto.getSalaireNetCandidat());
-        if (dto.getSalaireNetRh()       != null) profile.setSalaireNetRh(dto.getSalaireNetRh());
+        if (dto.getSalaireNetCandidat() != null && profileAccess.canReadSalary(profile, auth)) profile.setSalaireNetCandidat(dto.getSalaireNetCandidat());
+        if (dto.getSalaireNetRh()       != null && profileAccess.canReadSalary(profile, auth)) profile.setSalaireNetRh(dto.getSalaireNetRh());
 
         applyPayrollMatricule(profile, dto.getPayrollMatricule(), auth);
 
@@ -1521,8 +1525,18 @@ public class EmployeeProfileService {
             dto.setPaysLabel(paysLabel);
         } catch (Exception ignored) {}
         applyRegime(dto, profile);
-        if (!hasSensitiveAccess(auth)) {
+        // Three groups, three rules (security/ProfileAccess): identity + bank, CNSS (payroll
+        // reads it for declarations), and the net salaries (Rémunération readers).
+        if (!profileAccess.canReadSensitive(profile, auth)) {
             maskSensitiveFields(dto);
+        }
+        if (!profileAccess.canReadCnss(profile, auth)) {
+            dto.setCnssNumber(null);
+            dto.setCnssAffiliationDate(null);
+        }
+        if (!profileAccess.canReadSalary(profile, auth)) {
+            dto.setSalaireNetCandidat(null);
+            dto.setSalaireNetRh(null);
         }
         return dto;
     }
@@ -1580,6 +1594,14 @@ public class EmployeeProfileService {
         if (auth == null) return false;
         return auth.getAuthorities().stream()
                 .anyMatch(a -> SENSITIVE_PERMISSIONS.contains(a.getAuthority()));
+    }
+
+    /**
+     * Writing bank / identity / CNSS fields: an edit code AND the right to read them
+     * (2026-12-01). An editor who cannot see the IBAN must not be able to overwrite it blind.
+     */
+    private boolean canWriteSensitive(EmployeeProfile profile, Authentication auth) {
+        return hasSensitiveAccess(auth) && profileAccess.canReadSensitive(profile, auth);
     }
 
     private void pseudonymise(EmployeeProfile profile) {

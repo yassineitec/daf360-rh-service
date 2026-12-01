@@ -111,6 +111,13 @@ public final class PermissionCatalog {
     public static final String RH_CREATE_RECRUITMENT_DEMAND = "RH_CREATE_RECRUITMENT_DEMAND";
     public static final String RH_APPROVE_RECRUITMENT_DEMAND= "RH_APPROVE_RECRUITMENT_DEMAND";
     public static final String APPROVE_HIRING_COST          = "APPROVE_HIRING_COST";
+    /**
+     * Read codes of the salarié dossier, one per section (V142). The codes that WRITE a
+     * section also read it — the full lists live in security.ProfileAccess.
+     */
+    public static final String RH_VIEW_PROFILES             = "RH_VIEW_PROFILES";
+    public static final String RH_VIEW_PROFILE_SENSITIVE    = "RH_VIEW_PROFILE_SENSITIVE";
+    public static final String RH_VIEW_EMPLOYEE_DOCUMENTS   = "RH_VIEW_EMPLOYEE_DOCUMENTS";
 
     // ── Entretiens (V37) ──────────────────────────────────────────────────────
     public static final String RH_ADMIN_INTERVIEW_TYPES     = "RH_ADMIN_INTERVIEW_TYPES";
@@ -175,6 +182,8 @@ public final class PermissionCatalog {
      * code — the tab reuses the profile-edit authorities (see ItAssetAssignmentController).
      */
     public static final String RH_MANAGE_IT_ASSETS     = "RH_MANAGE_IT_ASSETS";
+    /** Read side of the "Matériel IT" tab (V142) — RH_MANAGE_IT_ASSETS also reads it. */
+    public static final String RH_VIEW_IT_ASSETS       = "RH_VIEW_IT_ASSETS";
 
     // ── Administration ────────────────────────────────────────────────────────
     public static final String ADMIN_ROLES             = "ADMIN_ROLES";
@@ -197,6 +206,13 @@ public final class PermissionCatalog {
      * capability from editing roles even though the same people happen to hold both today.
      */
     public static final String ADMIN_SHAREPOINT        = "ADMIN_SHAREPOINT";
+
+    /**
+     * « Voir en tant que » (V143): a TECHNICAL account (Users.is_employee = 0) borrows another
+     * role's permissions to see the platform as that role. Enforced by the portal
+     * (ViewAsService), always on the account's real role. Useless on a person's account.
+     */
+    public static final String ADMIN_VIEW_AS_ROLE      = "ADMIN_VIEW_AS_ROLE";
 
     // ── Module Payroll (must stay in sync with daf360-payroll-service PermissionCatalog) ─
     public static final String PAYROLL_RUN_SIMULATION              = "PAYROLL_RUN_SIMULATION";
@@ -242,6 +258,8 @@ public final class PermissionCatalog {
         new PermGroup("Timesheet — pilotage", List.of(VIEW_PRODUCTIVITY_DASHBOARD, VIEW_ATTENDANCE_DASHBOARD,
                                                      GET_EMPLOYEES, GET_ASSIGNMENTS, ASSIGN_USER_AFFAIRE,
                                                      VIEW_AUDIT_LOG)),
+        new PermGroup("Dossier salarié (lecture)",
+                                             List.of(RH_VIEW_PROFILES, RH_VIEW_PROFILE_SENSITIVE, RH_VIEW_EMPLOYEE_DOCUMENTS)),
         new PermGroup("Module RH",           List.of(HR_CREATE_PROFILE, HR_UPDATE_PROFILE, HR_ARCHIVE_PROFILE, HR_ONBOARDING, CREATE_CANDIDATE, EDIT_CANDIDATE, ACCEPT_REJECT_CANDIDATE, RH_VIEW_RECRUITMENT_DEMAND, RH_CREATE_RECRUITMENT_DEMAND, RH_APPROVE_RECRUITMENT_DEMAND, RH_HIRE_CANDIDATE, APPROVE_HIRING_COST, RH_MANAGE_PAYSLIPS)),
         new PermGroup("Cycle de vie",        List.of(RH_VIEW_CONTRACTS, RH_CREATE_CONTRACT, RH_MANAGE_LIFECYCLE, RH_VALIDATE_TRIAL_PERIOD, RH_MANAGE_ALERTS, RH_MANAGE_OFFBOARDING, RH_VALIDATE_OFFBOARDING, RH_COMPLETE_OFFBOARDING_TASK, RH_CONDUCT_EXIT_INTERVIEW, RH_OFFBOARDING_STAGE_HANDOVER, RH_OFFBOARDING_STAGE_IT, RH_OFFBOARDING_STAGE_PAYROLL, RH_SUSPEND_PROFILE,
                                                      RH_REQUEST_CDI_CONVERSION, RH_VALIDATE_CDI_CONVERSION, RH_ARBITRATE_CDI_CONVERSION)),
@@ -252,8 +270,8 @@ public final class PermissionCatalog {
         // duplicating it would make it show up twice in role administration.
         new PermGroup("Missions",            List.of(RH_CREATE_MISSION, RH_MANAGE_MISSION_BILLETERIE)),
         new PermGroup("Temps de travail",    List.of(ADMIN_REGIMES, ADMIN_BREAKS)),
-        new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_MANAGE_IT_ASSETS)),
-        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT)),
+        new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_VIEW_IT_ASSETS, RH_MANAGE_IT_ASSETS)),
+        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE)),
         new PermGroup("Module Payroll",      List.of(
             PAYROLL_RUN_SIMULATION, PAYROLL_VIEW_INDIVIDUAL,
             PAYROLL_APPROVE_PARAMSET, PAYROLL_APPROVE_PARAMSET_FAST_TRACK,

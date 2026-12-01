@@ -18,10 +18,9 @@ import java.util.List;
 /**
  * IT equipment ledger — the "Matériel IT" tab of /rh/profiles/:id.
  *
- * READ reuses the authorities of the Contrats tab rather than a new
- * RH_VIEW_IT_ASSETS code: `daf360_access` is close to the 4096-byte cookie limit for
- * the widest roles (see fix_orphan_permissions.sql), so a code is only worth adding
- * when it gates something the existing ones do not already imply.
+ * READ takes RH_VIEW_IT_ASSETS (V142), or any code that writes the ledger or the
+ * profile — see ProfileAccess.IT_ASSETS. (The permissions claim no longer rides in the
+ * cookie, so the 4 KB ceiling that kept this code out is gone.)
  *
  * WRITE takes RH_MANAGE_IT_ASSETS, or IT_PROVISIONING — the IT team hands the
  * hardware over, and it is the same act whether it happens on hire day or two years in.
@@ -30,8 +29,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ItAssetAssignmentController {
 
-    private static final String READ_AUTH =
-            "hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES','IT_PROVISIONING','RH_MANAGE_IT_ASSETS')";
+    private static final String READ_AUTH = "@profileAccess.canReadItAssets(authentication)";
     private static final String WRITE_AUTH =
             "hasAnyAuthority('RH_MANAGE_IT_ASSETS','IT_PROVISIONING','HR_ADMIN_ROLES','ADMIN_ROLES')";
 

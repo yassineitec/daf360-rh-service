@@ -488,14 +488,14 @@ public class EmployeeLifecycleService {
     // ── Query methods ─────────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_CONTRACTS')")
+    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
     public List<ContractListDto> getContractsForEmployee(Long employeeProfileId) {
         return contractRepo.findByEmployeeProfileIdOrderByCreatedAtDesc(employeeProfileId)
             .stream().map(this::mapToListDto).collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_CONTRACTS')")
+    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
     public ContractDetailDto getContract(Long contractId) {
         return contractRepo.findById(contractId)
             .map(this::mapToDetailDto)
@@ -503,14 +503,14 @@ public class EmployeeLifecycleService {
     }
 
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_CONTRACTS')")
+    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
     public List<ContractTransitionHistoryDto> getContractHistory(Long contractId) {
         return withNames(transitionRepo.findByContractIdOrderByTriggeredAtAsc(contractId)
             .stream().map(this::mapToHistoryDto).collect(Collectors.toList()));
     }
 
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_CONTRACTS')")
+    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
     public List<ContractTransitionHistoryDto> getEmployeeLifecycleHistory(Long employeeProfileId) {
         return withNames(transitionRepo.findByEmployeeProfileIdOrderByTriggeredAtAsc(employeeProfileId)
             .stream().map(this::mapToHistoryDto).collect(Collectors.toList()));

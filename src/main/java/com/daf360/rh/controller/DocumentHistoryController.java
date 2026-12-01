@@ -18,22 +18,18 @@ import java.nio.charset.StandardCharsets;
  *
  * <p>Its own controller rather than new methods on {@code EmployeeDocumentController}: same URL
  * prefix, but a different authorisation. The dossier includes the payroll tree (every payslip
- * and salary certificate), so it is gated on the HR-manager / admin authorities — exactly the
- * set behind the frontend's {@code canViewSensitive} — and NOT on {@code isAuthenticated()}.
- *
- * <p>No new permission code on purpose: the JWT permissions claim is already near the browser's
- * 4 KB cookie ceiling, and one more code can push some users into a login loop.
+ * and salary certificate), so it is NOT open to {@code isAuthenticated()}: same rule as the
+ * Documents tab — RH_VIEW_EMPLOYEE_DOCUMENTS or a profile write code, or the employee themself
+ * (ProfileAccess.canReadDocuments). The leave and role-admin codes that used to open it no
+ * longer do (V142).
  */
 @RestController
 @RequestMapping("/api/hr/profiles/{profileId}/documents/history")
 @RequiredArgsConstructor
 public class DocumentHistoryController {
 
-    /** Mirrors the rh-frontend UserStore HR_MANAGER_PERMS + ADMIN_PERMS. Keep the two in step. */
     private static final String SENSITIVE_READ =
-            "hasAnyAuthority('HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE', 'HR_ARCHIVE_PROFILE', "
-            + "'HR_ONBOARDING', 'SETTLE_LEAVES', 'RESPONSE_LEAVE', "
-            + "'CREATE_ROLE', 'UPDATE_ROLE', 'DELETE_ROLE', 'HR_ADMIN_ROLES', 'ADMIN_ROLES')";
+            "@profileAccess.canReadDocumentHistory(#profileId, authentication)";
 
     private final DocumentHistoryService historyService;
     private final AuditService           auditService;

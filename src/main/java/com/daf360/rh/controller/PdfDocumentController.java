@@ -161,14 +161,16 @@ public class PdfDocumentController {
                 .orElse(ResponseEntity.notFound().build());
     }
 
+    // Listed in the profile's Documents tab, so same rule as that tab.
     @GetMapping("/by-profile/{profileId}")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE')")
+    @PreAuthorize("@profileAccess.canReadDocuments(#profileId, authentication)")
     public ResponseEntity<List<GeneratedDocumentResponse>> getByProfile(@PathVariable Long profileId) {
         return ResponseEntity.ok(pdfService.listByProfile(profileId));
     }
 
     @GetMapping("/download/{id}")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ONBOARDING')")
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ONBOARDING', 'RH_VIEW_EMPLOYEE_DOCUMENTS', "
+            + "'HR_CREATE_PROFILE', 'HR_ARCHIVE_PROFILE', 'HR_ADMIN_ROLES', 'ADMIN_ROLES')")
     public ResponseEntity<byte[]> download(@PathVariable Long id) {
         try {
             byte[] bytes = pdfService.downloadDocument(id);
