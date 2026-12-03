@@ -22,6 +22,7 @@ public class OnboardingController {
 
     private final OnboardingService onboardingService;
     private final com.daf360.rh.service.CandidateHistoryService candidateHistoryService;
+    private final com.daf360.rh.history.CandidateActivityService onboardingActivityService;
 
     @GetMapping("/kpi")
     @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
@@ -51,6 +52,13 @@ public class OnboardingController {
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
                     iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
         return candidateHistoryService.onboardingHistory(from, to);
+    }
+
+    /** « Activité » panel of one onboarding file — the new arrival's whole road, newest first. */
+    @GetMapping("/{candidateId}/historique")
+    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@PathVariable Long candidateId) {
+        return onboardingActivityService.getActivity(candidateId);
     }
 
     @GetMapping("/{candidateId}/form")

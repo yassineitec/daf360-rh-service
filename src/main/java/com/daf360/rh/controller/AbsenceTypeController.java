@@ -30,6 +30,14 @@ import java.util.Map;
 public class AbsenceTypeController {
 
     private final AbsenceTypeAdminService service;
+    private final com.daf360.rh.history.AbsenceTypeActivityService activityService;
+
+    /** « Activité » panel: every change to the catalogue, newest first. */
+    @GetMapping("/activity")
+    @PreAuthorize("hasAuthority('CREATE_ABSENCE_TYPE')")
+    public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity() {
+        return activityService.getActivity();
+    }
 
     /** The whole live catalogue, active and inactive. */
     @GetMapping

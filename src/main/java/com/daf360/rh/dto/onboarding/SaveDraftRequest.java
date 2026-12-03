@@ -6,6 +6,10 @@ import java.time.LocalDate;
 
 @Data
 public class SaveDraftRequest {
+    // Section 1 — Identity. Corrected spelling of the name, typed on the first step; the
+    // candidate row keeps the original until completion.
+    private String firstName;
+    private String lastName;
     // Section 2 — Employment
     private LocalDate hireDate;
     private String contractType;

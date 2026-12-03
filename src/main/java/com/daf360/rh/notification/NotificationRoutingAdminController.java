@@ -18,6 +18,14 @@ import java.util.Map;
 public class NotificationRoutingAdminController {
 
     private final NotificationRoutingAdminService notifAdminService;
+    private final com.daf360.rh.history.NotificationActivityService activityService;
+
+    /** « Activité » of the notification settings; with eventTypeId, one event's only. */
+    @GetMapping("/notification-activity")
+    public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(
+            @RequestParam(required = false) Long eventTypeId) {
+        return activityService.getActivity(eventTypeId);
+    }
 
     // ── Event types ───────────────────────────────────────────────────────────
 

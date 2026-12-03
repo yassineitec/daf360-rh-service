@@ -204,7 +204,7 @@ public class CandidateService {
                     "Une autre candidature est en cours avec cet email.");
         }
 
-        String before = "status=" + candidate.getStatus();
+        Map<String, String> snapBefore = editSnapshot(candidate);
         Long demandBefore = candidate.getRecruitmentDemandId();
         mapper.updateEntity(candidate, request);
         if (request.getGender() != null) {
@@ -236,10 +236,10 @@ public class CandidateService {
             demandFillService.recomputeFor(demandAfter, actorUserId);
         }
 
-        auditService.log(actorUserId.toString(), "UPDATE", "CANDIDATE", candidate.getId(),
-                before, "email=" + candidate.getEmailPersonal()
-                      + "; recruitmentDemandId=" + candidate.getRecruitmentDemandId()
-                      + "; employmentTypeId=" + candidate.getEmploymentTypeId());
+        // What the edit changed, field by field (before / after, salaries masked) — read by the
+        // candidate's « Activité » panel.
+        String[] diff = editDiff(snapBefore, editSnapshot(candidate));
+        auditService.log(actorUserId.toString(), "UPDATE", "CANDIDATE", candidate.getId(), diff[0], diff[1]);
 
         return toFullResponse(candidate);
     }
@@ -494,6 +494,65 @@ public class CandidateService {
      * 20+ and several candidatures usually answer the SAME demand, so per-row lookups would be
      * both N+1 and largely duplicated.
      */
+    private static final com.fasterxml.jackson.databind.ObjectMapper DIFF_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /** Edit-log fields shown as changed but never written in clear. */
+    private static final Set<String> MASKED_EDIT_FIELDS = Set.of("salaireNetCandidat");
+
+    /** The editable facts of a candidature, as readable text (labels, not ids). */
+    private Map<String, String> editSnapshot(Candidate c) {
+        Map<String, String> m = new java.util.LinkedHashMap<>();
+        try {
+            m.put("firstName", c.getFirstName());
+            m.put("lastName", c.getLastName());
+            m.put("emailPersonal", c.getEmailPersonal());
+            m.put("phone", c.getPhone());
+            m.put("dateOfBirth", c.getDateOfBirth() != null ? c.getDateOfBirth().toString() : null);
+            m.put("gender", c.getGender());
+            m.put("nationality", c.getNationality() != null ? c.getNationality().getLabelFr() : null);
+            m.put("appliedPosition", c.getAppliedPosition());
+            m.put("grade", c.getAppliedGrade() != null ? c.getAppliedGrade().getLabelFr() : null);
+            m.put("discipline", c.getAppliedDiscipline() != null ? c.getAppliedDiscipline().getLabelFr() : null);
+            m.put("department", c.getDepartment() != null ? c.getDepartment().getLabelFr() : null);
+            m.put("employmentType", c.getEmploymentTypeId() == null ? null
+                    : listValueRepo.findById(c.getEmploymentTypeId()).map(v -> v.getLabelFr()).orElse(String.valueOf(c.getEmploymentTypeId())));
+            m.put("recruitmentDemand", c.getRecruitmentDemandId() == null ? null
+                    : recruitmentDemandRepo.findById(c.getRecruitmentDemandId()).map(d ->
+                            d.getJobExactTitle() != null && !d.getJobExactTitle().isBlank() ? d.getJobExactTitle() : d.getJobTitle())
+                            .orElse(String.valueOf(c.getRecruitmentDemandId())));
+            m.put("expectedStartDate", c.getExpectedStartDate() != null ? c.getExpectedStartDate().toString() : null);
+            m.put("experienceYears", c.getExperienceYears() != null ? String.valueOf(c.getExperienceYears()) : null);
+            m.put("location", c.getLocation());
+            m.put("salaireNetCandidat", c.getSalaireNetCandidat() != null ? c.getSalaireNetCandidat().stripTrailingZeros().toPlainString() : null);
+            m.put("notes", c.getNotes());
+        } catch (RuntimeException ex) {
+            log.warn("Candidate {} edit snapshot incomplete: {}", c.getId(), ex.getMessage());
+        }
+        m.replaceAll((k, v) -> v == null || v.isBlank() ? null : v);
+        return m;
+    }
+
+    /** Two JSON objects {field: value} of what changed — before, after. */
+    private static String[] editDiff(Map<String, String> before, Map<String, String> after) {
+        Map<String, String> b = new java.util.LinkedHashMap<>();
+        Map<String, String> a = new java.util.LinkedHashMap<>();
+        for (Map.Entry<String, String> e : after.entrySet()) {
+            String k = e.getKey();
+            String bv = before.get(k);
+            String av = e.getValue();
+            if (java.util.Objects.equals(bv, av)) continue;
+            boolean mask = MASKED_EDIT_FIELDS.contains(k);
+            b.put(k, bv == null ? null : mask ? "•••" : bv);
+            a.put(k, av == null ? null : mask ? "•••" : av);
+        }
+        try {
+            return new String[]{DIFF_JSON.writeValueAsString(b), DIFF_JSON.writeValueAsString(a)};
+        } catch (com.fasterxml.jackson.core.JsonProcessingException ex) {
+            return new String[]{null, null};
+        }
+    }
+
     private Map<Long, String> resolveDemandTitles(List<Candidate> candidates) {
         Set<Long> ids = candidates.stream()
                 .map(Candidate::getRecruitmentDemandId)

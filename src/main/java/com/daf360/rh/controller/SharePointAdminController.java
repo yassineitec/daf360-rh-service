@@ -59,6 +59,15 @@ public class SharePointAdminController {
     private final GraphSharePointService graph;
     private final com.daf360.rh.service.photo.ProfilePhotoWarmupService photoWarmup;
     private final DocumentTypeService documentTypeService;
+    private final com.daf360.rh.history.SharePointActivityLogger activityLogger;
+    private final com.daf360.rh.history.SharePointActivityService activityService;
+
+    /** « Activité » of the SharePoint settings: paths and document types, newest first. */
+    @GetMapping("/activity")
+    @PreAuthorize(ADMIN)
+    public ResponseEntity<List<com.daf360.rh.history.ProfileHistoryService.Entry>> activity() {
+        return ResponseEntity.ok(activityService.getActivity());
+    }
     private final com.daf360.rh.service.sharepoint.SharePointDocumentSyncService documentSync;
 
     // ── DTOs ──────────────────────────────────────────────────────────────────
@@ -174,9 +183,16 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<List<String>> saveDocumentType(@RequestBody SaveDocumentTypeRequest req,
                                                          Authentication auth) {
+        String typeCode = req.getCode() == null ? "" : req.getCode().trim().toUpperCase(java.util.Locale.ROOT);
+        java.util.Map<String, String> typeBefore = activityLogger.docType(req.getPaysId(), typeCode);
         List<String> problems = documentTypeService.save(
                 req.getPaysId(), req.getCode(), req.getLabelFr(), req.getLabelEn(),
                 req.getActive() == null || req.getActive(), req.getSortOrder(), actorId(auth));
+        if (problems.isEmpty()) {
+            activityLogger.log(typeBefore.isEmpty() ? "CREATE_DOCUMENT_TYPE" : "UPDATE_DOCUMENT_TYPE",
+                    com.daf360.rh.history.SharePointActivityLogger.DOC_TYPE, typeBefore,
+                    activityLogger.docType(req.getPaysId(), typeCode), actorId(auth));
+        }
         return problems.isEmpty()
                 ? ResponseEntity.noContent().build()
                 : ResponseEntity.unprocessableEntity().body(problems);
@@ -192,7 +208,10 @@ public class SharePointAdminController {
     @DeleteMapping("/document-types/{id}")
     @PreAuthorize(ADMIN)
     public ResponseEntity<Void> deactivateDocumentType(@PathVariable Long id, Authentication auth) {
+        java.util.Map<String, String> typeBefore = activityLogger.docTypeById(id);
         documentTypeService.deactivate(id, actorId(auth));
+        activityLogger.log("DEACTIVATE_DOCUMENT_TYPE", com.daf360.rh.history.SharePointActivityLogger.DOC_TYPE,
+                typeBefore, activityLogger.docTypeById(id), actorId(auth));
         return ResponseEntity.noContent().build();
     }
 
@@ -243,7 +262,14 @@ public class SharePointAdminController {
     public ResponseEntity<?> setRequired(@jakarta.validation.Valid @RequestBody SetRequiredRequest req,
                                             Authentication auth) {
         try {
-            return documentTypeService.setRequired(req.getPaysId(), req.getCode(), req.getRequired(), actorId(auth))
+            String reqCode = req.getCode() == null ? "" : req.getCode().trim().toUpperCase(java.util.Locale.ROOT);
+            java.util.Map<String, String> reqBefore = activityLogger.docType(req.getPaysId(), reqCode);
+            boolean done = documentTypeService.setRequired(req.getPaysId(), req.getCode(), req.getRequired(), actorId(auth));
+            if (done) {
+                activityLogger.log("SET_DOCUMENT_REQUIRED", com.daf360.rh.history.SharePointActivityLogger.DOC_TYPE,
+                        reqBefore, activityLogger.docType(req.getPaysId(), reqCode), actorId(auth));
+            }
+            return done
                     ? ResponseEntity.noContent().build()
                     : ResponseEntity.notFound().build();
         } catch (org.springframework.dao.DataAccessException dbError) {
@@ -290,8 +316,14 @@ public class SharePointAdminController {
         // Code, not DocKind: a document type from document_types (V87) has no enum constant,
         // and rejecting it here is what used to make document paths uneditable in this tab.
         // The service validates the code against both vocabularies.
+        java.util.Map<String, String> pathBefore = activityLogger.location(request.getPaysId(), request.getDocKind());
         List<String> problems = adminService.saveLocation(
                 request.getPaysId(), request.getDocKind(), request.getPathTemplate(), actorId(auth));
+        if (problems.isEmpty()) {
+            activityLogger.log(pathBefore.isEmpty() ? "CREATE_LOCATION" : "UPDATE_LOCATION",
+                    com.daf360.rh.history.SharePointActivityLogger.LOCATION, pathBefore,
+                    activityLogger.location(request.getPaysId(), request.getDocKind()), actorId(auth));
+        }
         return problems.isEmpty()
                 ? ResponseEntity.noContent().build()
                 : ResponseEntity.unprocessableEntity().body(problems);
@@ -299,8 +331,19 @@ public class SharePointAdminController {
 
     @DeleteMapping("/locations/{id}")
     @PreAuthorize(ADMIN)
-    public ResponseEntity<Void> deleteLocation(@PathVariable Long id) {
+    public ResponseEntity<Void> deleteLocation(@PathVariable Long id, Authentication auth) {
+        java.util.Map<String, String> pathBefore = activityLogger.locationById(id);
         adminService.deleteLocation(id);
+        java.util.Map<String, String> pathAfter = activityLogger.locationById(id);
+        if (pathAfter.isEmpty()) {
+            // Hard delete: the line keeps the country, the kind and the path that went away.
+            pathAfter.put("id", pathBefore.get("id"));
+            pathAfter.put("paysId", pathBefore.get("paysId"));
+            pathAfter.put("docKind", pathBefore.get("docKind"));
+            pathAfter.put("deleted", "true");
+        }
+        activityLogger.log("DELETE_LOCATION", com.daf360.rh.history.SharePointActivityLogger.LOCATION,
+                pathBefore, pathAfter, actorId(auth));
         return ResponseEntity.noContent().build();
     }
 

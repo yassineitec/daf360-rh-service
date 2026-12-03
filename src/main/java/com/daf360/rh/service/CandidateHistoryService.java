@@ -59,6 +59,7 @@ public class CandidateHistoryService {
     private final CandidateRepository candidateRepo;
     private final InterviewAccess     interviewAccess;
     private final TenantService       tenantService;
+    private final com.daf360.rh.history.HistorySupport support;
 
     /** Action log codes → the category of the line. Anything unlisted is CANDIDATE. */
     private static final Set<String> OFFER_ACTIONS = Set.of(
@@ -222,6 +223,7 @@ public class CandidateHistoryService {
                     .comment(blankToNull(d.comment))
                     .resultingStatus(d.candidateStatus)
                     .status(d.status)
+                    .previousStatus(d.previousStatus)
                     .details(d.details.isEmpty() ? null : d.details)
                     .candidateId(withCandidate ? d.candidateId : null)
                     .candidateName(c != null ? c.name() : null)
@@ -241,10 +243,16 @@ public class CandidateHistoryService {
      * map to a JDBC Timestamp cleanly — same reason as AuditQueryRepository).
      */
     private List<Draft> fromActionLog(Range range) {
-        String cols = """
-                al.id, CAST(al.userId AS NVARCHAR(200)) AS actor, al.action, al.entityType,
-                CAST(al.newValue AS NVARCHAR(MAX)) AS new_value,
-                CAST(SWITCHOFFSET(al.[timestamp], '+00:00') AS DATETIME2) AS ts""";
+        // Both column sets of audit_log (camelCase / snake_case): the HR services write the
+        // snake_case ones on some databases — reading only the camelCase ones lost them.
+        String uid = support.auditCol("al", "userId", "user_id", "NVARCHAR(200)");
+        String et  = support.auditCol("al", "entityType", "entity_type", "NVARCHAR(100)");
+        String eid = support.auditCol("al", "entityId", "entity_id", "NVARCHAR(100)");
+        String nv  = support.auditCol("al", "newValue", "new_value", "NVARCHAR(MAX)");
+        String ov  = support.auditCol("al", "oldValue", "old_value", "NVARCHAR(MAX)");
+        String cols = "al.id, " + uid + " AS actor, al.action, " + et + " AS entityType, "
+                + nv + " AS new_value, " + ov + " AS old_value, "
+                + "CAST(SWITCHOFFSET(al.[timestamp], '+00:00') AS DATETIME2) AS ts";
         StringBuilder period = new StringBuilder();
         List<Object> one = new ArrayList<>();
         if (range.from() != null) { period.append(" AND al.[timestamp] >= ?"); one.add(range.from()); }
@@ -252,19 +260,19 @@ public class CandidateHistoryService {
 
         String sql = "SELECT " + cols + ", s.id AS cand_id"
                 + " FROM [dbo].[audit_log] al"
-                + " JOIN (" + range.idsSql() + ") s ON al.entityId = CAST(s.id AS NVARCHAR(100))"
-                + " WHERE al.entityType = 'CANDIDATE'" + period
+                + " JOIN (" + range.idsSql() + ") s ON " + eid + " = CAST(s.id AS NVARCHAR(100))"
+                + " WHERE " + et + " = 'CANDIDATE'" + period
                 + " UNION ALL"
                 + " SELECT " + cols + ", ip.candidate_id AS cand_id"
                 + " FROM [dbo].[audit_log] al"
-                + " JOIN [dbo].[it_provisioning] ip ON al.entityId = CAST(ip.id AS NVARCHAR(100))"
-                + " WHERE al.entityType = 'IT_PROVISIONING'"
+                + " JOIN [dbo].[it_provisioning] ip ON " + eid + " = CAST(ip.id AS NVARCHAR(100))"
+                + " WHERE " + et + " = 'IT_PROVISIONING'"
                 + " AND ip.candidate_id IN (SELECT s.id FROM (" + range.idsSql() + ") s)" + period
                 + " UNION ALL"
                 + " SELECT " + cols + ", ep.candidate_id AS cand_id"
                 + " FROM [dbo].[audit_log] al"
-                + " JOIN [dbo].[employee_profiles] ep ON al.entityId = CAST(ep.id AS NVARCHAR(100))"
-                + " WHERE al.entityType = 'EMPLOYEE_PROFILE' AND al.action = 'COMPLETE_ONBOARDING_PROFILE'"
+                + " JOIN [dbo].[employee_profiles] ep ON " + eid + " = CAST(ep.id AS NVARCHAR(100))"
+                + " WHERE " + et + " = 'EMPLOYEE_PROFILE' AND al.action = 'COMPLETE_ONBOARDING_PROFILE'"
                 + " AND ep.candidate_id IN (SELECT s.id FROM (" + range.idsSql() + ") s)" + period;
 
         List<Object> params = new ArrayList<>();
@@ -275,6 +283,7 @@ public class CandidateHistoryService {
             String entity = rs.getString("entityType");
             Map<String, String> facts = parseFacts(rs.getString("new_value"));
             String rawStatus = statusToken(facts.remove("status"));
+            String rawBefore = statusToken(parseFacts(rs.getString("old_value")).get("status"));
 
             Draft d = new Draft("log-" + rs.getLong("id"), ts(rs, "ts"), parseLong(rs.getString("actor")),
                     action, nullableLong(rs, "cand_id"));
@@ -282,6 +291,7 @@ public class CandidateHistoryService {
             if ("IT_PROVISIONING".equals(entity)) {
                 d.category = "ONBOARDING";
                 d.status = rawStatus != null ? "IT_" + rawStatus : null;
+                d.previousStatus = rawBefore != null ? "IT_" + rawBefore : null;
                 facts.remove("userId");
             } else if ("EMPLOYEE_PROFILE".equals(entity)) {
                 d.category = "ONBOARDING";
@@ -290,6 +300,9 @@ public class CandidateHistoryService {
             } else if (ONBOARDING_ACTIONS.contains(action)) {
                 d.category = "ONBOARDING";
                 d.status = "DRAFT_SAVED";
+                // Its values are a JSON diff of the form (read by OnboardingActivityService),
+                // not "k=v" facts.
+                facts.clear();
             } else {
                 d.category = OFFER_ACTIONS.contains(action) ? "OFFER" : "CANDIDATE";
                 // An offer round being prepared (by RH or the DAF) changes no candidate status:
@@ -297,6 +310,7 @@ public class CandidateHistoryService {
                 boolean draftRound = "DRAFT_OFFER".equals(action) || "FINANCE_COUNTER_OFFER".equals(action);
                 d.candidateStatus = draftRound ? null : rawStatus;
                 d.status = draftRound ? "OFFER_DRAFT" : rawStatus;
+                d.previousStatus = draftRound ? null : rawBefore;
                 // A profile edit logs ids (demand, employment type) that mean nothing on screen.
                 if (action != null && action.startsWith("UPDATE")) facts.clear();
             }
@@ -526,6 +540,8 @@ public class CandidateHistoryService {
         final Long candidateId;
         String category = "CANDIDATE";
         String status;
+        /** Status before the action, when the log kept it ({@code old_value}). */
+        String previousStatus;
         String candidateStatus;
         String comment;
         final Map<String, String> details = new LinkedHashMap<>();

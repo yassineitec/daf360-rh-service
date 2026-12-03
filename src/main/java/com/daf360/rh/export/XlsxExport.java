@@ -107,6 +107,8 @@ public final class XlsxExport {
 
     /** French or English label of a request state — the same four the screens show. */
     public static String stateLabel(String etat, String lang) {
+        // Demande sans état en base : Map.of(...).get(null) lève une NPE et ferait échouer tout l'export.
+        if (etat == null) return "";
         boolean fr = !"en".equalsIgnoreCase(lang);
         Map<String, String[]> labels = Map.of(
                 "EN_ATTENTE", new String[] {"En attente", "Pending"},

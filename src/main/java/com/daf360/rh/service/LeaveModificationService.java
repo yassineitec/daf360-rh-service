@@ -72,6 +72,8 @@ public class LeaveModificationService {
     private final NotificationRoutingService routing;
     /** rh-service has no Users entity; names come through JDBC, as everywhere else here. */
     private final JdbcTemplate jdbc;
+    /** The proposal and its two decisions are steps of the congé's own chronology. */
+    private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
 
     // ═══ Filing a proposal ═══════════════════════════════════════════════════
 
@@ -154,6 +156,12 @@ public class LeaveModificationService {
         }
 
         LeaveModificationRequest saved = repository.save(request);
+        java.util.Map<String, String> proposal = new java.util.LinkedHashMap<>();
+        proposal.put("nouvelleDateDebut", saved.getNouvelleDateDebut() == null ? null : saved.getNouvelleDateDebut().toString());
+        proposal.put("nouvelleDateFin",   saved.getNouvelleDateFin() == null ? null : saved.getNouvelleDateFin().toString());
+        proposal.put("nouveauTotal",      saved.getNouveauTotal() == null ? null : saved.getNouveauTotal().stripTrailingZeros().toPlainString());
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, leave.getId(), stepPrefix(saved) + "_REQUESTED", callerId,
+                null, proposal, saved.getMotif());
 
         // A move waits on the responsable the congé already names; a cancellation skips them
         // and waits on HR. Two events since V123: on one shared event HR's PERMISSION
@@ -206,6 +214,9 @@ public class LeaveModificationService {
             reject(request, dto);
         }
         LeaveModificationRequest saved = repository.save(request);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getAbsenceId(),
+                stepPrefix(saved) + (agreed ? "_MANAGER_APPROVED" : "_MANAGER_REJECTED"), actorId,
+                null, java.util.Map.of(), saved.getMotifRefus());
 
         // Agreed -> HR has something to apply. Refused -> it ends here, so the employee is
         // the one who needs telling. Two different audiences, two different events.
@@ -251,6 +262,8 @@ public class LeaveModificationService {
         if (Boolean.FALSE.equals(dto.getDecision())) {
             reject(request, dto);
             LeaveModificationRequest refused = repository.save(request);
+            historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, refused.getAbsenceId(), stepPrefix(refused) + "_HR_REJECTED",
+                    actorId, null, java.util.Map.of(), refused.getMotifRefus());
             notifyChange("LEAVE_CHANGE_DECIDED", refused, null, refused.getCollaborateurId());
             return toDto(refused, lang);
         }
@@ -275,8 +288,15 @@ public class LeaveModificationService {
 
         request.setEtat(ModificationState.APPROVED);
         LeaveModificationRequest saved = repository.save(request);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getAbsenceId(), stepPrefix(saved) + "_HR_APPROVED",
+                actorId, null, java.util.Map.of(), null);
         notifyChange("LEAVE_CHANGE_DECIDED", saved, null, saved.getCollaborateurId());
         return toDto(saved, lang);
+    }
+
+    /** CHANGE (new dates) or CANCEL — the two kinds of proposal, as history step prefixes. */
+    private static String stepPrefix(LeaveModificationRequest r) {
+        return r.getType() == ModificationType.MODIFICATION ? "CHANGE" : "CANCEL";
     }
 
     private void reject(LeaveModificationRequest request, LeaveModificationDecision dto) {

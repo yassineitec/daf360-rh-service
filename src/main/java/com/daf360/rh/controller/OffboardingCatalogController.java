@@ -24,6 +24,14 @@ import java.util.List;
 public class OffboardingCatalogController {
 
     private final OffboardingCatalogService catalogService;
+    private final com.daf360.rh.history.CatalogActivityService activityService;
+
+    /** « Activité » of the catalogue for a pays (and a contract type when given). */
+    @GetMapping("/activity")
+    public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(
+            @RequestParam Long paysId, @RequestParam(required = false) String contractType) {
+        return activityService.getActivity(paysId, contractType);
+    }
 
     @GetMapping
     public List<OffboardingTaskCatalogDto> list(

@@ -95,6 +95,39 @@ public class HistorySupport {
         return out;
     }
 
+    // ── Action log columns ───────────────────────────────────────────────────
+
+    /** audit_log column names (lower case), read once. */
+    private volatile Set<String> auditColumns;
+
+    /**
+     * audit_log carries its columns in camelCase ({@code entityType}) on some databases and in
+     * snake_case ({@code entity_type}, what the current entity mapping writes) on others — some
+     * have both, filled by different writers. Returns an SQL expression reading whichever
+     * exist, cast to {@code type}: COALESCE of both when both are there.
+     */
+    public String auditCol(String alias, String camel, String snake, String type) {
+        Set<String> cols = auditColumns();
+        String a = alias == null || alias.isEmpty() ? "" : alias + ".";
+        String c = "CAST(" + a + "[" + camel + "] AS " + type + ")";
+        String s = "CAST(" + a + "[" + snake + "] AS " + type + ")";
+        boolean hasCamel = cols.contains(camel.toLowerCase(Locale.ROOT));
+        boolean hasSnake = cols.contains(snake.toLowerCase(Locale.ROOT));
+        if (hasCamel && hasSnake) return "COALESCE(" + s + ", " + c + ")";
+        return hasSnake ? s : c;
+    }
+
+    private Set<String> auditColumns() {
+        Set<String> cols = auditColumns;
+        if (cols == null) {
+            cols = new HashSet<>(jdbc.queryForList(
+                    "SELECT LOWER(COLUMN_NAME) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'audit_log'",
+                    String.class));
+            auditColumns = cols;
+        }
+        return cols;
+    }
+
     // ── Action log values ────────────────────────────────────────────────────
 
     private static final Pattern KEY = Pattern.compile("(?:^|[\\s,;|])([A-Za-z][A-Za-z0-9_]*)=");

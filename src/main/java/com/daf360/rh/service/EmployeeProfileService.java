@@ -24,6 +24,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 @Slf4j
@@ -211,7 +212,9 @@ public class EmployeeProfileService {
         }
         String contractTypeId = resolveContractType(dto.getContractType(), profile.getContractTypeId(), profile.getPaysId());
 
-        String before = safeJson(profile);
+        // Readable snapshot (labels, not entities): serialising the entity itself fails on its
+        // lazy relations and silently fell back to "{}", so the history had nothing to show.
+        Map<String, String> before = historySnapshot(profile);
 
         // Apply non-dimension scalar fields via MapStruct (PATCH semantics)
         mapper.updateEntityFromDto(dto, profile);
@@ -284,11 +287,22 @@ public class EmployeeProfileService {
         lifecycleService.syncContractDatesFromProfile(saved.getCurrentContractId(),
                 dto.getContractEndDate(), dto.getProbationEndDate());
 
-        String afterJson = safeJson(saved);
-        String afterWithReason = "{\"reason\":\"" + dto.getReason().replace("\"", "\\\"")
-                + "\",\"data\":" + afterJson + "}";
+        // Only the fields this save changed, before / after — what the profile's « Historique »
+        // tab shows. Same envelope as before ({reason, data}) for the admin audit screen.
+        Map<String, String> after = historySnapshot(saved);
+        Map<String, String> oldChanged = new java.util.LinkedHashMap<>();
+        Map<String, String> newChanged = new java.util.LinkedHashMap<>();
+        after.forEach((k, v) -> {
+            if (!java.util.Objects.equals(before.get(k), v)) {
+                oldChanged.put(k, before.get(k));
+                newChanged.put(k, v);
+            }
+        });
+        Map<String, Object> envelope = new java.util.LinkedHashMap<>();
+        envelope.put("reason", dto.getReason());
+        envelope.put("data", newChanged);
         auditService.log(actorId(auth), "UPDATE_PROFILE", "EmployeeProfile", id,
-                before, afterWithReason);
+                safeJson(oldChanged), safeJson(envelope));
         if (fullNameChange != null) {
             auditService.log(actorId(auth), "UPDATE_FULL_NAME", "EmployeeProfile", id,
                     fullNameChange, requestedFullName + " | " + dto.getReason());
@@ -1618,6 +1632,59 @@ public class EmployeeProfileService {
     private String safeJson(Object obj) {
         try { return objectMapper.writeValueAsString(obj); }
         catch (JsonProcessingException e) { return "{}"; }
+    }
+
+    /**
+     * The editable fields of a profile as the « Historique » tab shows them: relations by
+     * their label, dates as ISO days, blanks as null. Keys are the history's field codes
+     * (translated by the screen) — keep them stable.
+     */
+    private Map<String, String> historySnapshot(EmployeeProfile p) {
+        Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("hireDate",                 str(p.getHireDate()));
+        m.put("contractType",             contractTypeRefs.find(p.getContractTypeId(), p.getPaysId())
+                .map(v -> v.getLabelFr() != null ? v.getLabelFr() : v.getValueCode())
+                .orElse(p.getContractTypeId()));
+        m.put("contractEndDate",          str(p.getContractEndDate()));
+        m.put("probationEndDate",         str(p.getProbationEndDate()));
+        m.put("payrollMatricule",         p.getPayrollMatricule());
+        m.put("department",               p.getDepartment()  != null ? p.getDepartment().getLabelFr()  : null);
+        m.put("grade",                    p.getGrade()       != null ? p.getGrade().getLabelFr()       : null);
+        m.put("discipline",               p.getDiscipline()  != null ? p.getDiscipline().getLabelFr()  : null);
+        m.put("nogLevel",                 p.getNogLevel()    != null ? p.getNogLevel().getLabelFr()    : null);
+        m.put("regimeStartDate",          str(p.getRegimeStartDate()));
+        m.put("regimeEndDate",            str(p.getRegimeEndDate()));
+        m.put("regimeReason",             p.getRegimeReason());
+        m.put("dateOfBirth",              str(p.getDateOfBirth()));
+        m.put("gender",                   p.getGender());
+        m.put("nationality",              p.getNationality() != null ? p.getNationality().getLabelFr() : null);
+        m.put("maritalStatus",            p.getMaritalStatus());
+        m.put("numberOfChildren",         str(p.getNumberOfChildren()));
+        m.put("personalEmail",            p.getPersonalEmail());
+        m.put("phone",                    p.getPhone());
+        m.put("personalPhone",            p.getPersonalPhone());
+        m.put("personalAddress",          p.getPersonalAddress());
+        m.put("emergencyContactName",     p.getEmergencyContactName());
+        m.put("emergencyContactRelation", p.getEmergencyContactRelation());
+        m.put("emergencyContactPhone",    p.getEmergencyContactPhone());
+        m.put("bank",                     p.getBank() != null ? p.getBank().getLabelFr() : null);
+        m.put("iban",                     p.getIban());
+        m.put("bankAccountNumber",        p.getBankAccountNumber());
+        m.put("rib",                      p.getRib());
+        m.put("nationalId",               p.getNationalId());
+        m.put("passportNumber",           p.getPassportNumber());
+        m.put("socialSecurityNumber",     p.getSocialSecurityNumber());
+        m.put("taxId",                    p.getTaxId());
+        m.put("cnssNumber",               p.getCnssNumber());
+        m.put("cnssAffiliationDate",      str(p.getCnssAffiliationDate()));
+        m.put("salaireNetCandidat",       p.getSalaireNetCandidat() == null ? null : p.getSalaireNetCandidat().stripTrailingZeros().toPlainString());
+        m.put("salaireNetRh",             p.getSalaireNetRh() == null ? null : p.getSalaireNetRh().stripTrailingZeros().toPlainString());
+        m.replaceAll((k, v) -> v == null || v.isBlank() ? null : v);
+        return m;
+    }
+
+    private static String str(Object v) {
+        return v == null ? null : v.toString();
     }
 
     /**

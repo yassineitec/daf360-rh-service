@@ -24,6 +24,14 @@ import java.util.List;
 public class ConfigurableListController {
 
     private final ConfigurableListService listService;
+    private final com.daf360.rh.history.ListActivityService listActivityService;
+
+    /** GET /api/hr/lists/{listTypeId}/activity — « Activité » panel of one list. */
+    @GetMapping("/{listTypeId}/activity")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@PathVariable Long listTypeId) {
+        return listActivityService.getActivity(listTypeId);
+    }
 
     // ── Read endpoints (available to all authenticated users) ─────────────────
 

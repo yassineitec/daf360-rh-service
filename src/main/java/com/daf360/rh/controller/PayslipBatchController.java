@@ -22,6 +22,24 @@ import java.io.IOException;
 public class PayslipBatchController {
 
     private final PayslipBatchService payslipBatchService;
+    private final com.daf360.rh.history.PayslipActivityService activityService;
+
+    /** « Activité » of /payroll/payslips/:id: the processing of ONE batch (its ref), then its exports. */
+    @GetMapping("/activity")
+    @PreAuthorize("hasAnyAuthority('RH_MANAGE_PAYSLIPS')")
+    public java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@RequestParam String ref) {
+        return activityService.activity(ref);
+    }
+
+    /** The batch report is exported in the browser; this only records it in the batch's activity. */
+    @PostMapping("/activity/export")
+    @PreAuthorize("hasAnyAuthority('RH_MANAGE_PAYSLIPS')")
+    public void activityExport(@RequestParam String ref,
+                               @RequestParam(required = false) Long paysId,
+                               @RequestParam(required = false) String fileName,
+                               org.springframework.security.core.Authentication auth) {
+        activityService.recordExport(auth != null ? auth.getName() : "SYSTEM", ref, paysId, fileName);
+    }
 
     @PostMapping(value = "/process-batch", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasAnyAuthority('RH_MANAGE_PAYSLIPS')")
@@ -29,7 +47,9 @@ public class PayslipBatchController {
             @RequestParam("file") MultipartFile file,
             @RequestParam("paysId") Long paysId,
             @RequestParam("periodYear") int periodYear,
-            @RequestParam("periodMonth") int periodMonth) throws IOException {
+            @RequestParam("periodMonth") int periodMonth,
+            @RequestParam(value = "ref", required = false) String ref,
+            org.springframework.security.core.Authentication auth) throws IOException {
 
         if (file.isEmpty()) {
             throw new AppException(ErrorCode.DOCUMENT_TYPE_UNSUPPORTED, "Le fichier PDF est vide.");
@@ -42,6 +62,9 @@ public class PayslipBatchController {
             throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Le mois doit etre entre 1 et 12.");
         }
 
-        return payslipBatchService.processBatch(file.getBytes(), paysId, periodYear, periodMonth);
+        PayslipBatchResultDto result = payslipBatchService.processBatch(file.getBytes(), paysId, periodYear, periodMonth);
+        activityService.record(auth != null ? auth.getName() : "SYSTEM", paysId, periodYear, periodMonth,
+                file.getOriginalFilename(), result, ref);
+        return result;
     }
 }

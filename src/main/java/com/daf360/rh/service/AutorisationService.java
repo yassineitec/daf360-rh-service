@@ -55,6 +55,8 @@ import java.util.Map;
 public class AutorisationService {
 
     private final AutorisationRepository repository;
+    /** Every step of a request, for the chronology in its detail (see RequestHistoryRecorder). */
+    private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
     private final LeaveApproverService approvers;
     private final TenantService tenantService;
     private final JdbcTemplate jdbcTemplate;
@@ -105,6 +107,8 @@ public class AutorisationService {
                 .reason(dto.getReason())
                 .createdBy(actorId)
                 .build());
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.AUTORISATION, saved.getId(), settle ? "SETTLE" : "SUBMIT", actorId,
+                null, historyRecorder.snapshot(saved), null);
 
         if (!settle) {
             notify("AUTORISATION_SUBMITTED", saved, saved.getResponsableId(), Map.of());
@@ -117,6 +121,7 @@ public class AutorisationService {
     @Transactional
     public Autorisation update(Long id, AutorisationCreate dto, Long actorId, boolean canSettle) {
         Autorisation existing = require(id);
+        Map<String, String> historyBefore = historyRecorder.snapshot(existing);
 
         if (!existing.isPending() && !canSettle) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS,
@@ -143,7 +148,10 @@ public class AutorisationService {
         existing.setReason(dto.getReason());
         if (dto.getResponsableId() != null) existing.setResponsableId(dto.getResponsableId());
         existing.setResponsableAdjointId(dto.getResponsableAdjointId());
-        return repository.save(existing);
+        Autorisation saved = repository.save(existing);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.AUTORISATION, saved.getId(), "UPDATE", actorId,
+                historyBefore, historyRecorder.snapshot(saved), null);
+        return saved;
     }
 
     // ═══ Deciding ════════════════════════════════════════════════════════════
@@ -151,6 +159,7 @@ public class AutorisationService {
     @Transactional
     public Autorisation decide(Long id, AutorisationDecision decision, Long actorId, boolean canSettle) {
         Autorisation a = require(id);
+        DemandeEtat historyFrom = a.getEtatDemande();
 
         if (!a.isPending()) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS, "Cette demande a déjà été traitée.");
@@ -177,6 +186,9 @@ public class AutorisationService {
         a.setDecidedBy(actorId);
 
         Autorisation saved = repository.save(a);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.AUTORISATION, saved.getId(),
+                Boolean.TRUE.equals(decision.getApproved()) ? "APPROVE" : "REJECT", actorId,
+                historyFrom, saved.getEtatDemande(), saved.getMotifRefus());
         notify("AUTORISATION_DECIDED", saved, saved.getCollaborateurId(), Map.of(
                 "decision", Boolean.TRUE.equals(decision.getApproved()) ? "validée" : "refusée",
                 "motifRefus", saved.getMotifRefus() == null ? "" : "Motif : " + saved.getMotifRefus()));
@@ -204,10 +216,13 @@ public class AutorisationService {
             throw new AppException(ErrorCode.INVALID_TRANSITION, "Un motif est requis pour retirer une demande.");
         }
 
+        DemandeEtat historyFrom = a.getEtatDemande();
         a.setEtatDemande(DemandeEtat.ARCHIVE);
         a.setMotifAnnulation(motif.trim());
         a.setDecidedBy(actorId);
         Autorisation saved = repository.save(a);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.AUTORISATION, saved.getId(), "WITHDRAW", actorId,
+                historyFrom, saved.getEtatDemande(), motif);
 
         notify("AUTORISATION_WITHDRAWN", saved, saved.getResponsableId(), Map.of("motif", motif.trim()));
         notify("AUTORISATION_WITHDRAWN", saved, saved.getResponsableAdjointId(), Map.of("motif", motif.trim()));
@@ -222,6 +237,8 @@ public class AutorisationService {
         a.setEtatDemande(DemandeEtat.ARCHIVE);
         a.setDecidedBy(actorId);
         Autorisation saved = repository.save(a);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.AUTORISATION, saved.getId(), "ARCHIVE", actorId,
+                before, saved.getEtatDemande(), null);
         // HR's removal — the employee is told, rather than finding the autorisation gone.
         if (before != DemandeEtat.ARCHIVE && !saved.getCollaborateurId().equals(actorId)) {
             notify("AUTORISATION_CANCELLED", saved, saved.getCollaborateurId(),

@@ -23,6 +23,7 @@ import java.util.List;
 public class EmployeeRequestController {
 
     private final EmployeeRequestService   requestService;
+    private final com.daf360.rh.history.EmployeeRequestActivityService requestActivityService;
     private final DocumentGenerationService docService;
 
     /**
@@ -67,6 +68,13 @@ public class EmployeeRequestController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<RequestResponseDto> get(@PathVariable Long id) {
         return ResponseEntity.ok(requestService.getById(id));
+    }
+
+    /** « Activité » panel of the request page — same reader rule as the request itself. */
+    @GetMapping("/{id}/historique")
+    @PreAuthorize("isAuthenticated()")
+    public ResponseEntity<java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry>> activity(@PathVariable Long id) {
+        return ResponseEntity.ok(requestActivityService.getActivity(id));
     }
 
     /**

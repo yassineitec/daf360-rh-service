@@ -118,7 +118,7 @@ public class ConfigurableListService {
                 "ConfigurableListValue",
                 saved.getId(),
                 null,
-                "valueCode=" + saved.getValueCode()
+                valueSnapshot(saved) + ",listTypeId=" + saved.getListTypeId()
         );
         return toValueResponse(saved, saved.getListTypeId());
     }
@@ -292,7 +292,7 @@ public class ConfigurableListService {
                 "ConfigurableListValue",
                 id,
                 valueSnapshot(value),
-                null
+                "listTypeId=" + value.getListTypeId()
         );
         valueRepo.delete(value);
         invalidateCacheForType(value.getListTypeId());
@@ -400,6 +400,7 @@ public class ConfigurableListService {
     private String valueSnapshot(ConfigurableListValue v) {
         return "valueCode=" + v.getValueCode()
                 + ",labelFr=" + v.getLabelFr()
+                + ",labelEn=" + v.getLabelEn()
                 + ",isActive=" + v.getIsActive()
                 + ",sortOrder=" + v.getSortOrder()
                 + (v.hasOwnDecisionRules()
