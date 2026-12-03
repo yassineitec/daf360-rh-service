@@ -1,6 +1,5 @@
 package com.daf360.rh.service.payslip;
 
-import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -19,8 +18,17 @@ public final class PayslipMatriculeExtractor {
      * so far ("BP VIERGE.pdf", a Tunisian payroll export) has none of these, just whitespace,
      * but other payroll software may punctuate it. */
     private static final Pattern MATRICULE_PATTERN = Pattern.compile(
-            "MATRICULE\\s*(?:N[°o]\\s*)?[:=]?\\s*([A-Za-z0-9][A-Za-z0-9\\-]*)",
+            "(?:MATRICULE|EMPLOYMENT\\s+NUMBER)\\s*(?:N[°o]\\s*)?[:=]?\\s*([A-Za-z0-9][A-Za-z0-9\\-]*)",
             Pattern.CASE_INSENSITIVE);
+
+    /** The label alone: « MATRICULE » on Tunisian payslips (French), « Employment Number » on the
+     * ARX Egypt « Salary Slip » (English; real sample Oct 2026 has label and value on two lines). */
+    private static final Pattern LABEL = Pattern.compile("MATRICULE|EMPLOYMENT\\s+NUMBER", Pattern.CASE_INSENSITIVE);
+
+    /** A matricule always carries at least one digit. Guards the Egypt layout, where position
+     * sorting puts the incomes column on the label's line (« Employment Number Worth Basic
+     * Salary ... ») — without it, « Worth » would be read as the matricule. */
+    private static final Pattern HAS_DIGIT = Pattern.compile(".*[0-9].*");
 
     /** A bare value on its own line — used only as the fallback below. */
     private static final Pattern BARE_TOKEN = Pattern.compile("[A-Za-z0-9][A-Za-z0-9\\-]{0,19}");
@@ -45,12 +53,12 @@ public final class PayslipMatriculeExtractor {
         String[] lines = sortedPageText.split("\\r?\\n");
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i];
-            if (!line.toUpperCase(Locale.ROOT).contains("MATRICULE")) continue;
+            if (!LABEL.matcher(line).find()) continue;
 
             Matcher m = MATRICULE_PATTERN.matcher(line);
             if (m.find()) {
                 String value = m.group(1).trim();
-                if (!value.isEmpty()) return value;
+                if (HAS_DIGIT.matcher(value).matches()) return value;
             }
 
             // The label matched this line but not with a value attached — try the very next
@@ -59,7 +67,7 @@ public final class PayslipMatriculeExtractor {
             // match above (which stays the primary, more reliable path).
             if (i + 1 < lines.length) {
                 String candidate = lines[i + 1].trim();
-                if (BARE_TOKEN.matcher(candidate).matches()) return candidate;
+                if (BARE_TOKEN.matcher(candidate).matches() && HAS_DIGIT.matcher(candidate).matches()) return candidate;
             }
         }
         return null;

@@ -29,7 +29,27 @@ public class EmployeeDocumentController {
     private static final String WRITE_AUTH =
             "hasAnyAuthority('HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE', 'HR_ADMIN_ROLES', 'ADMIN_ROLES')";
 
+    /**
+     * Reading the dossier's documents: RH_VIEW_EMPLOYEE_DOCUMENTS or a profile write code, or
+     * the employee themself (the shell's « Mes documents »). Used to be isAuthenticated().
+     */
+    private static final String READ_AUTH =
+            "@profileAccess.canReadDocuments(#profileId, authentication)";
+
     private final EmployeeDocumentService documentService;
+    private final com.daf360.rh.security.ProfileAccess profileAccess;
+
+    /**
+     * Opening a piece of a SENSITIVE type (CIN, passport, RIB, CNSS, tax form, titre de
+     * séjour) needs RH_VIEW_PROFILE_SENSITIVE or being the employee — the documents read
+     * code alone is not enough (decision 2026-12-01).
+     */
+    private void assertSensitiveTypeReadable(Long profileId, String type, Authentication auth) {
+        if (!profileAccess.canReadDocumentType(profileId, type, auth)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Document sensible : réservé aux détenteurs de RH_VIEW_PROFILE_SENSITIVE");
+        }
+    }
 
     /**
      * The types this employee's COUNTRY accepts, in display order, with their labels.
@@ -44,14 +64,14 @@ public class EmployeeDocumentController {
      * removes. The frontend falls back to the code when a label is missing.
      */
     @GetMapping("/types")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize(READ_AUTH)
     public ResponseEntity<List<DocumentTypeService.DocumentType>> types(@PathVariable Long profileId) {
         return ResponseEntity.ok(documentService.typesForProfile(profileId));
     }
 
     /** Live documents only — soft-deleted rows are in {@link #listDeleted}. */
     @GetMapping
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize(READ_AUTH)
     public ResponseEntity<List<DocumentUploadResponseDto>> list(@PathVariable Long profileId) {
         return ResponseEntity.ok(documentService.listDocuments(profileId));
     }
@@ -67,10 +87,15 @@ public class EmployeeDocumentController {
      * is absent — the locally-known documents must stay visible either way.
      */
     @GetMapping("/remote")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize(READ_AUTH)
     public ResponseEntity<List<EmployeeDocumentService.RemoteDocument>> listRemote(
             @PathVariable Long profileId,
-            @RequestParam String type) {
+            @RequestParam String type,
+            Authentication auth) {
+        // A sensitive type's folder is simply empty for whoever may not open its files.
+        if (!profileAccess.canReadDocumentType(profileId, type, auth)) {
+            return ResponseEntity.ok(List.of());
+        }
         return ResponseEntity.ok(documentService.listRemote(profileId, type));
     }
 
@@ -83,11 +108,12 @@ public class EmployeeDocumentController {
      * data that must not leak.
      */
     @GetMapping("/remote/download")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize(READ_AUTH)
     public ResponseEntity<Resource> downloadRemote(@PathVariable Long profileId,
                                                    @RequestParam String type,
                                                    @RequestParam String name,
                                                    Authentication auth) {
+        assertSensitiveTypeReadable(profileId, type, auth);
         documentService.assertTypeReadable(profileId, type, auth);
         EmployeeDocumentService.DownloadPayload payload =
                 documentService.downloadRemote(profileId, type, name);
@@ -137,12 +163,14 @@ public class EmployeeDocumentController {
      * RFC 5987-encoded because uploaded names carry accents.
      */
     @GetMapping("/{docId}/download")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize(READ_AUTH)
     public ResponseEntity<Resource> download(@PathVariable Long profileId,
                                              @PathVariable Long docId,
                                              Authentication auth) {
-        // Salary-advance contracts: RH, the advance desks and the employee only (rh V128).
-        documentService.assertTypeReadable(profileId, documentService.typeOf(profileId, docId), auth);
+        // Sensitive types (CIN, RIB…) and salary-advance contracts (rh V128) have extra rules.
+        String docType = documentService.typeOf(profileId, docId);
+        assertSensitiveTypeReadable(profileId, docType, auth);
+        documentService.assertTypeReadable(profileId, docType, auth);
         EmployeeDocumentService.DownloadPayload payload = documentService.download(profileId, docId);
         String encoded = java.net.URLEncoder.encode(payload.fileName(), StandardCharsets.UTF_8)
                 .replace("+", "%20");

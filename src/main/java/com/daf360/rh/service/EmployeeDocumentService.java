@@ -75,8 +75,10 @@ public class EmployeeDocumentService {
      * authenticated user, and tightening that is a platform decision, not this feature's.
      */
     private static final Set<String> RESTRICTED_TYPES = Set.of(SALARY_ADVANCE_CONTRACT);
+    // RH reads it through RH_VIEW_PROFILE_SENSITIVE since 2026-12-01 (editing a dossier no
+    // longer shows pay data); the advance desks keep their own codes.
     private static final Set<String> RESTRICTED_READERS = Set.of(
-            "HR_CREATE_PROFILE", "HR_UPDATE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES",
+            "RH_VIEW_PROFILE_SENSITIVE",
             "FACT_APPROVE_SALARY_ADVANCE", "FACT_VIEW_SALARY_ADVANCES",
             "FACT_VALIDATE_SALARY_ADVANCE_ABOVE_THRESHOLD", "PAYROLL_MANAGE_SALARY_ADVANCES");
 

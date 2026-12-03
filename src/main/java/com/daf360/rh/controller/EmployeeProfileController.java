@@ -51,10 +51,10 @@ public class EmployeeProfileController {
     /**
      * GET /api/hr/profiles?page=0&size=20&pays=1&status=ACTIVE&department=Ingénierie&search=alice
      * Paginated list with optional filters and name search.
-     * Required: any authenticated HR / manager / employee role.
+     * Required: a directory reader (see ProfileAccess.DIRECTORY).
      */
     @GetMapping
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<PageResponse<EmployeeProfileSummaryDto>> list(
             @RequestParam(required = false) Long   pays,
             @RequestParam(required = false) String status,
@@ -101,10 +101,11 @@ public class EmployeeProfileController {
 
     /**
      * GET /api/hr/profiles/{id}
-     * Full profile. Sensitive fields masked unless caller has HR_MANAGER / FINANCE_OFFICER.
+     * Full profile — the employee themself, or a profile reader (RH_VIEW_PROFILES or a
+     * profile write code). Sensitive fields masked unless ProfileAccess.canReadSensitive.
      */
     @GetMapping("/{id}")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("@profileAccess.canReadProfile(#id, authentication)")
     public ResponseEntity<EmployeeProfileResponseDto> get(
             @PathVariable Long id, Authentication auth) {
         return ResponseEntity.ok(profileService.getProfile(id, auth));
@@ -182,7 +183,9 @@ public class EmployeeProfileController {
      * to match on.
      */
     @GetMapping("/employees")
-    // //@PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES')")
+    // Also the employee picker of the congé settlement, the offboarding wizard and the
+    // payroll screens — ProfileAccess.DIRECTORY lists those screens' codes.
+    @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<Page<EmployeeListItemDto>> listAllEmployees(
             @RequestParam(required = false) List<Long> pays,  // un ou plusieurs pays_id (drapeaux de la navbar) : pays=179,64
             @RequestParam(required = false) String status,
@@ -230,6 +233,7 @@ public class EmployeeProfileController {
      * access as {@code /employees}: counts of what the directory already lists.
      */
     @GetMapping("/employees/stats")
+    @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<com.daf360.rh.dto.profile.EmployeeStatsDto> employeeStats(
             @RequestParam(required = false) List<Long> pays) {
         ProfileFilterDto filter = new ProfileFilterDto();
@@ -246,15 +250,15 @@ public class EmployeeProfileController {
      * their name, entity and role to open on a direct URL or a refresh, where no list
      * result is at hand.
      *
-     * <p>Only authentication is required, like {@code /employees} itself: this returns
-     * strictly what the directory already shows for the same row. Creating the profile is
-     * what is gated, by {@code HR_CREATE_PROFILE} on POST above.
+     * <p>Same access as {@code /employees} itself: this returns strictly what the directory
+     * already shows for the same row. Creating the profile is gated separately, by
+     * {@code HR_CREATE_PROFILE} on POST above.
      *
      * <p>404 when the user is unknown, inactive, not a real person, or outside the caller's
      * pays scope — the four are deliberately indistinguishable from here.
      */
     @GetMapping("/employees/{userId}")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<EmployeeListItemDto> getEmployee(@PathVariable Long userId) {
         return profileService.findEmployeeByUserId(userId)
                 .map(ResponseEntity::ok)
@@ -266,7 +270,7 @@ public class EmployeeProfileController {
      * Returns distinct filter values for the profile list dropdowns.
      */
     @GetMapping("/filter-options")
-    // //@PreAuthorize("isAuthenticated()")
+    @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<FilterOptionsDto> getFilterOptions() {
         return ResponseEntity.ok(profileService.getFilterOptions());
     }
@@ -323,6 +327,7 @@ public class EmployeeProfileController {
      * Leave balance per type for the given employee and year.
      */
     @GetMapping("/{id}/leave-balances")
+    @PreAuthorize("@profileAccess.canReadLeaveBalances(#id, authentication)")
     public ResponseEntity<List<LeaveBalanceDto>> getLeaveBalances(
             @PathVariable Long id,
             @RequestParam(required = false) Integer annee) {

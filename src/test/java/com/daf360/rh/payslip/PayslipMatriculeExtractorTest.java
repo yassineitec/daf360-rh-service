@@ -94,4 +94,29 @@ class PayslipMatriculeExtractorTest {
     void handlesAnAlphanumericMatricule() {
         assertThat(PayslipMatriculeExtractor.extract("MATRICULE MAT-00123")).isEqualTo("MAT-00123");
     }
+
+    /** Real ARX Egypt slip (Oct 2026), position-sorted by PDFBox: the label shares its line with
+     * the incomes column, the value sits alone on the next line. */
+    @Test
+    void egyptSlip_readsEmploymentNumberFromTheNextLine_notTheNeighbouringColumn() {
+        String pageText = """
+                Mohamed Fathy Incomes
+                Employment Number Worth Basic Salary 10,500.00 EGP
+                7
+                Department
+                """;
+        assertThat(PayslipMatriculeExtractor.extract(pageText)).isEqualTo("7");
+    }
+
+    @Test
+    void employmentNumberOnTheSameLine_isRead() {
+        assertThat(PayslipMatriculeExtractor.extract("Employment Number: 46")).isEqualTo("46");
+        assertThat(PayslipMatriculeExtractor.extract("EMPLOYMENT NUMBER 46")).isEqualTo("46");
+    }
+
+    @Test
+    void aWordWithoutAnyDigit_isNeverTakenAsTheMatricule() {
+        assertThat(PayslipMatriculeExtractor.extract("MATRICULE Service")).isNull();
+        assertThat(PayslipMatriculeExtractor.extract("Employment Number\nDepartment")).isNull();
+    }
 }
