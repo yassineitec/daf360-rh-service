@@ -212,7 +212,8 @@ public class ItProvisioningService {
     public ProvisioningResponse updateProvisioning(Long id, UpdateProvisioningRequest dto,
                                                    Long itManagerId) {
         ItProvisioning prov = findOrThrow(id);
-        String before = "status=" + prov.getStatus();
+        // Read before anything is touched: the log records what THIS save changed.
+        Map<String, String> snapBefore = activitySnapshot(prov, assetRepo.findByProvisioningId(prov.getId()));
 
         // Apply license / AD / notes fields (PATCH — non-null only)
         if (dto.getLicenseOffice365()   != null) prov.setLicenseOffice365(dto.getLicenseOffice365());
@@ -286,12 +287,69 @@ public class ItProvisioningService {
         prov.setUpdatedAt(OffsetDateTime.now());
         prov = itProvRepo.save(prov);
 
+        String[] diff = activityDiff(snapBefore, activitySnapshot(prov, updatedAssets));
         auditService.log(itManagerId != null ? itManagerId.toString() : "SYSTEM", "UPDATE_IT_PROVISIONING", "IT_PROVISIONING",
-                prov.getId(), before, "status=" + prov.getStatus());
+                prov.getId(), diff[0], diff[1]);
 
         Candidate candidate = candidateRepo.findById(prov.getCandidateId())
                 .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
         return toResponse(prov, candidate, mergeWithAllTypes(prov, updatedAssets));
+    }
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ACTIVITY_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * The file as the « Activité » panel compares it: status, licences, AD account, notes, and
+     * one line per piece of equipment (« Remis — Dell Latitude 5540 · SN-… · ARX-… »).
+     */
+    private static Map<String, String> activitySnapshot(ItProvisioning p, List<ItAsset> assets) {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("status", p.getStatus() != null ? p.getStatus().name() : null);
+        m.put("licenseOffice365", String.valueOf(Boolean.TRUE.equals(p.getLicenseOffice365())));
+        m.put("licenseAutocad", String.valueOf(Boolean.TRUE.equals(p.getLicenseAutocad())));
+        m.put("licenseRevit", String.valueOf(Boolean.TRUE.equals(p.getLicenseRevit())));
+        m.put("licenseAutodesk", String.valueOf(Boolean.TRUE.equals(p.getLicenseAutodesk())));
+        m.put("licenseKaspersky", String.valueOf(Boolean.TRUE.equals(p.getLicenseKaspersky())));
+        m.put("licenseOther", blankToNull(p.getLicenseOther()));
+        m.put("adAccountCreated", String.valueOf(Boolean.TRUE.equals(p.getAdAccountCreated())));
+        m.put("adProfileType", blankToNull(p.getAdProfileType()));
+        m.put("notes", blankToNull(p.getNotes()));
+        if (assets != null) {
+            for (ItAsset a : assets) {
+                if (a.getAssetType() == null) continue;
+                List<String> parts = new ArrayList<>();
+                parts.add(Boolean.TRUE.equals(a.getProvided()) ? "Remis" : "À fournir");
+                if (blankToNull(a.getBrandModel()) != null)   parts.add(a.getBrandModel());
+                if (blankToNull(a.getSerialNumber()) != null) parts.add(a.getSerialNumber());
+                if (blankToNull(a.getAssetTag()) != null)     parts.add(a.getAssetTag());
+                m.put("asset." + a.getAssetType().getCode(),
+                        parts.get(0) + (parts.size() > 1 ? " — " + String.join(" · ", parts.subList(1, parts.size())) : ""));
+            }
+        }
+        return m;
+    }
+
+    /** {field: before} and {field: after} of what changed, as JSON — or [null, null]. */
+    private static String[] activityDiff(Map<String, String> before, Map<String, String> after) {
+        Map<String, String> b = new LinkedHashMap<>();
+        Map<String, String> a = new LinkedHashMap<>();
+        Set<String> keys = new LinkedHashSet<>(after.keySet());
+        keys.addAll(before.keySet());
+        for (String k : keys) {
+            if (Objects.equals(before.get(k), after.get(k))) continue;
+            b.put(k, before.get(k));
+            a.put(k, after.get(k));
+        }
+        try {
+            return new String[]{ACTIVITY_JSON.writeValueAsString(b), ACTIVITY_JSON.writeValueAsString(a)};
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            return new String[]{null, null};
+        }
+    }
+
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v;
     }
 
     public ProvisioningResponse submitEmail(Long id, String ms365Email, Long itManagerId) {

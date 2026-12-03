@@ -42,8 +42,10 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -286,6 +288,17 @@ public class OnboardingService {
             throw new AppException(ErrorCode.INTERNAL_ERROR, "Échec de la sérialisation du brouillon");
         }
 
+        // The previous save, read before it is overwritten: the log records what THIS save changed.
+        SaveDraftRequest previous = null;
+        try {
+            List<String> previousJson = jdbc.queryForList(
+                    "SELECT CAST(draft_data AS NVARCHAR(MAX)) FROM [dbo].[onboarding_drafts] WHERE candidate_id = ?",
+                    String.class, candidateId);
+            if (!previousJson.isEmpty()) previous = deserializeDraft(previousJson.get(0));
+        } catch (RuntimeException ex) {
+            log.warn("Could not read the previous onboarding draft of candidateId={}: {}", candidateId, ex.getMessage());
+        }
+
         Integer count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM [dbo].[onboarding_drafts] WHERE candidate_id = ?",
                 Integer.class, candidateId);
@@ -305,10 +318,12 @@ public class OnboardingService {
         candidate.setUpdatedAt(OffsetDateTime.now());
         candidateRepo.save(candidate);
 
-        // The draft row keeps only its LAST save; the log keeps every one, with its author —
-        // what the onboarding « Historique » tab shows.
+        // The draft row keeps only its LAST save; the log keeps every one, with its author and
+        // the fields it changed (before / after, confidential ones masked) — what the onboarding
+        // « Historique » tab and the file's « Activité » panel show.
+        String[] diff = draftDiff(previous, dto, candidate);
         auditService.log(hrOfficerId != null ? hrOfficerId.toString() : "SYSTEM",
-                "SAVE_ONBOARDING_DRAFT", "CANDIDATE", candidateId, null, null);
+                "SAVE_ONBOARDING_DRAFT", "CANDIDATE", candidateId, diff[0], diff[1]);
 
         OffsetDateTime savedAt = OffsetDateTime.now();
         return Map.of("candidateId", candidateId, "savedAt", savedAt);
@@ -612,6 +627,61 @@ public class OnboardingService {
         return licenses.isEmpty() ? null : String.join(", ", licenses);
     }
 
+    /** Draft fields never written to the action log in clear: changed, but masked. */
+    private static final Set<String> DRAFT_MASKED_FIELDS = Set.of(
+            "iban", "rib", "bankAccountNumber", "nationalId", "passportNumber",
+            "socialSecurityNumber", "taxId", "cnssNumber", "agreedNetSalary");
+
+    /** Draft fields that mean nothing on screen (a storage URL, a template id). */
+    private static final Set<String> DRAFT_HIDDEN_FIELDS = Set.of("contractDocumentUrl", "regimeTemplateId");
+
+    /**
+     * What a draft save changed, as two JSON objects {field: value} — before and after — or
+     * {@code [null, null]} when nothing changed. The first save is compared with the
+     * candidature (name) and an empty form, so it lists what RH filled in.
+     */
+    String[] draftDiff(SaveDraftRequest previous, SaveDraftRequest next, Candidate candidate) {
+        try {
+            Map<String, String> before = flatten(previous);
+            if (before.get("firstName") == null) before.put("firstName", candidate.getFirstName());
+            if (before.get("lastName") == null)  before.put("lastName", candidate.getLastName());
+            Map<String, String> after = flatten(next);
+            if (after.get("firstName") == null) after.put("firstName", before.get("firstName"));
+            if (after.get("lastName") == null)  after.put("lastName", before.get("lastName"));
+
+            Map<String, String> b = new LinkedHashMap<>();
+            Map<String, String> a = new LinkedHashMap<>();
+            for (Map.Entry<String, String> e : after.entrySet()) {
+                String k = e.getKey();
+                if (DRAFT_HIDDEN_FIELDS.contains(k)) continue;
+                String av = e.getValue();
+                String bv = before.get(k);
+                if (Objects.equals(av, bv)) continue;
+                boolean mask = DRAFT_MASKED_FIELDS.contains(k);
+                b.put(k, bv == null ? null : mask ? "•••" : bv);
+                a.put(k, av == null ? null : mask ? "•••" : av);
+            }
+            if (a.isEmpty()) return new String[]{null, null};
+            return new String[]{objectMapper.writeValueAsString(b), objectMapper.writeValueAsString(a)};
+        } catch (JsonProcessingException | RuntimeException ex) {
+            log.warn("Could not compute the onboarding draft diff: {}", ex.getMessage());
+            return new String[]{null, null};
+        }
+    }
+
+    /** A draft as field → text (ISO dates, plain numbers), blanks as null, in declaration order. */
+    private Map<String, String> flatten(SaveDraftRequest draft) throws JsonProcessingException {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (draft == null) return out;
+        com.fasterxml.jackson.databind.JsonNode node = objectMapper.readTree(objectMapper.writeValueAsString(draft));
+        node.fields().forEachRemaining(f -> {
+            com.fasterxml.jackson.databind.JsonNode v = f.getValue();
+            String text = v == null || v.isNull() ? null : v.isValueNode() ? v.asText() : v.toString();
+            out.put(f.getKey(), text == null || text.isBlank() ? null : text);
+        });
+        return out;
+    }
+
     private SaveDraftRequest deserializeDraft(String json) {
         if (json == null || json.isBlank()) {
             return null;
@@ -649,8 +719,11 @@ public class OnboardingService {
                 // Section 1 — Identity
                 .candidateId(c.getId())
                 .paysId(c.getPaysId())
-                .firstName(c.getFirstName())
-                .lastName(c.getLastName())
+                // The draft's spelling wins: a name corrected on the first step survives a reload.
+                .firstName(hasDraft && draft.getFirstName() != null && !draft.getFirstName().isBlank()
+                        ? draft.getFirstName() : c.getFirstName())
+                .lastName(hasDraft && draft.getLastName() != null && !draft.getLastName().isBlank()
+                        ? draft.getLastName() : c.getLastName())
                 .emailPersonal(c.getEmailPersonal())
                 // Profile value wins once onboarding has been attempted, so a number
                 // corrected on a previous run survives the re-open; candidate otherwise.

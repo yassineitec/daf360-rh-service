@@ -345,7 +345,7 @@ public class NotificationRoutingAdminService {
                 "NOTIFICATION_RULE",
                 ruleId,
                 null,
-                "mode=" + resolvedMode + " roleId=" + saved.getRoleId()
+                "mode=" + resolvedMode + " roleId=" + saved.getRoleId() + " role=" + roleName
                     + " permission=" + saved.getPermissionCode() + " recipientId=" + saved.getId());
 
         return new RecipientItem(saved.getId(), saved.getRoleId(), roleName,
@@ -402,9 +402,12 @@ public class NotificationRoutingAdminService {
      * 5. Hard-deletes an in-app recipient.
      */
     public void removeInappRecipient(Long recipientId, Long deletedBy) {
-        inappRecipRepo.findById(recipientId)
+        NotificationRoutingRecipient removed = inappRecipRepo.findById(recipientId)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
                         "In-app recipient not found: " + recipientId));
+        // Read before the delete: the log names the rule and who was removed (« Activité »).
+        Long removedRuleId = removed.getRule() != null ? removed.getRule().getId() : null;
+        String removedRole = removed.getRoleId() != null ? resolveRoleName(removed.getRoleId()) : null;
 
         inappRecipRepo.deleteById(recipientId);
 
@@ -412,8 +415,9 @@ public class NotificationRoutingAdminService {
                 deletedBy != null ? deletedBy.toString() : "SYSTEM",
                 "REMOVE_INAPP_RECIPIENT",
                 "NOTIFICATION_RULE",
-                null,
-                "recipientId=" + recipientId,
+                removedRuleId,
+                "mode=" + removed.getRecipientMode() + " role=" + removedRole
+                    + " permission=" + removed.getPermissionCode() + " recipientId=" + recipientId,
                 null);
     }
 
@@ -464,7 +468,7 @@ public class NotificationRoutingAdminService {
                 "NOTIFICATION_RULE",
                 ruleId,
                 null,
-                "mode=" + resolvedMode + " roleId=" + saved.getRoleId()
+                "mode=" + resolvedMode + " roleId=" + saved.getRoleId() + " role=" + roleName
                     + " permission=" + saved.getPermissionCode()
                     + " field=" + normalizedField + " recipientId=" + saved.getId());
 
@@ -476,9 +480,12 @@ public class NotificationRoutingAdminService {
      * 7. Hard-deletes an email recipient.
      */
     public void removeEmailRecipient(Long recipientId, Long deletedBy) {
-        emailRecipRepo.findById(recipientId)
+        EmailRoutingRecipient removed = emailRecipRepo.findById(recipientId)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
                         "Email recipient not found: " + recipientId));
+        // Read before the delete: the log names the rule and who was removed (« Activité »).
+        Long removedRuleId = removed.getRule() != null ? removed.getRule().getId() : null;
+        String removedRole = removed.getRoleId() != null ? resolveRoleName(removed.getRoleId()) : null;
 
         emailRecipRepo.deleteById(recipientId);
 
@@ -486,8 +493,10 @@ public class NotificationRoutingAdminService {
                 deletedBy != null ? deletedBy.toString() : "SYSTEM",
                 "REMOVE_EMAIL_RECIPIENT",
                 "NOTIFICATION_RULE",
-                null,
-                "recipientId=" + recipientId,
+                removedRuleId,
+                "mode=" + removed.getRecipientMode() + " role=" + removedRole
+                    + " permission=" + removed.getPermissionCode()
+                    + " field=" + removed.getRecipientField() + " recipientId=" + recipientId,
                 null);
     }
 

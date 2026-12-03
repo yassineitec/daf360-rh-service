@@ -7,6 +7,7 @@ import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.OffboardingTaskCatalogRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,6 +21,13 @@ import java.util.stream.Collectors;
 public class OffboardingCatalogService {
 
     private final OffboardingTaskCatalogRepository repo;
+
+    /** Optional so a hand-built service (tests) still works; the app always has it. */
+    @Autowired(required = false)
+    private AuditService auditService;
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ACTIVITY_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
 
     @Transactional(readOnly = true)
     public List<OffboardingTaskCatalogDto> list(Long paysId, String contractType) {
@@ -49,11 +57,14 @@ public class OffboardingCatalogService {
             .isActive(true)
             .createdAt(OffsetDateTime.now())
             .build();
-        return toDto(repo.save(task));
+        OffboardingTaskCatalog saved = repo.save(task);
+        logActivity("CREATE_CATALOG_TASK", saved.getId(), java.util.Map.of(), snapshot(saved));
+        return toDto(saved);
     }
 
     public OffboardingTaskCatalogDto update(Long id, SaveCatalogTaskDto dto) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        java.util.Map<String, String> before = snapshot(task);
         if (repo.existsByPaysIdAndContractTypeAndTaskCodeAndIdNot(
                 dto.getPaysId(), dto.getContractType(), dto.getTaskCode(), id)) {
             throw new AppException(ErrorCode.ALREADY_EXISTS,
@@ -66,19 +77,70 @@ public class OffboardingCatalogService {
         task.setIsBlocking(dto.isBlocking());
         task.setSlaWorkingDays(dto.getSlaWorkingDays());
         task.setOrderIndex(dto.getOrderIndex());
-        return toDto(repo.save(task));
+        OffboardingTaskCatalog saved = repo.save(task);
+        logActivity("UPDATE_CATALOG_TASK", id, before, snapshot(saved));
+        return toDto(saved);
     }
 
     public OffboardingTaskCatalogDto toggleActive(Long id) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        java.util.Map<String, String> before = snapshot(task);
         task.setIsActive(!Boolean.TRUE.equals(task.getIsActive()));
-        return toDto(repo.save(task));
+        OffboardingTaskCatalog saved = repo.save(task);
+        logActivity(Boolean.TRUE.equals(saved.getIsActive()) ? "ACTIVATE_CATALOG_TASK" : "DEACTIVATE_CATALOG_TASK",
+                id, before, snapshot(saved));
+        return toDto(saved);
     }
 
     public void delete(Long id) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        java.util.Map<String, String> before = snapshot(task);
         task.setIsActive(false);
-        repo.save(task);
+        OffboardingTaskCatalog saved = repo.save(task);
+        logActivity("DELETE_CATALOG_TASK", id, before, snapshot(saved));
+    }
+
+    /** The task as the « Activité » panel compares it. */
+    private static java.util.Map<String, String> snapshot(OffboardingTaskCatalog t) {
+        java.util.Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("taskLabel", t.getTaskLabel());
+        m.put("taskCode", t.getTaskCode());
+        m.put("contractType", t.getContractType());
+        m.put("ownerRole", t.getOwnerRole());
+        m.put("isMandatory", String.valueOf(Boolean.TRUE.equals(t.getIsMandatory())));
+        m.put("isBlocking", String.valueOf(Boolean.TRUE.equals(t.getIsBlocking())));
+        m.put("slaWorkingDays", t.getSlaWorkingDays() != null ? String.valueOf(t.getSlaWorkingDays()) : null);
+        m.put("orderIndex", t.getOrderIndex() != null ? String.valueOf(t.getOrderIndex()) : null);
+        m.put("isActive", String.valueOf(Boolean.TRUE.equals(t.getIsActive())));
+        return m;
+    }
+
+    /**
+     * One action-log line, values as JSON {field: value} of what changed (every filled field for
+     * a creation); the label always rides along so a line names its task. Never fails the write.
+     */
+    private void logActivity(String action, Long id, java.util.Map<String, String> before,
+                             java.util.Map<String, String> after) {
+        if (auditService == null) return;
+        try {
+            java.util.Map<String, String> b = new java.util.LinkedHashMap<>();
+            java.util.Map<String, String> a = new java.util.LinkedHashMap<>();
+            java.util.Set<String> keys = new java.util.LinkedHashSet<>(after.keySet());
+            keys.addAll(before.keySet());
+            for (String k : keys) {
+                if (java.util.Objects.equals(before.get(k), after.get(k))) continue;
+                if (before.get(k) != null) b.put(k, before.get(k));
+                a.put(k, after.get(k));
+            }
+            if (!a.containsKey("taskLabel")) a.put("taskLabel", after.get("taskLabel"));
+            if (!b.isEmpty() && !b.containsKey("taskLabel")) b.put("taskLabel", after.get("taskLabel"));
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            auditService.log(auth != null ? auth.getName() : "SYSTEM", action, "OffboardingTaskCatalog", id,
+                    b.isEmpty() ? null : ACTIVITY_JSON.writeValueAsString(b), ACTIVITY_JSON.writeValueAsString(a));
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(OffboardingCatalogService.class)
+                    .warn("Catalog task {} activity not logged: {}", id, e.getMessage());
+        }
     }
 
     private OffboardingTaskCatalog findOrThrow(Long id) {

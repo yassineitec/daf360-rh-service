@@ -36,6 +36,7 @@ public class CandidateController {
     private final CandidateService candidateService;
     private final OfferService offerService;
     private final com.daf360.rh.service.CandidateHistoryService candidateHistoryService;
+    private final com.daf360.rh.history.CandidateActivityService candidateActivityService;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -253,6 +254,13 @@ public class CandidateController {
      * One candidate's actions, newest first — the candidate page's step rail and the decision
      * drawer of /rh/candidates/list.
      */
+    /** « Activité » panel of the candidate page — same sources, in the shared feed shape. */
+    @GetMapping("/{id}/activite")
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
+    public List<com.daf360.rh.history.ProfileHistoryService.Entry> getActivity(@PathVariable Long id) {
+        return candidateActivityService.getActivity(id);
+    }
+
     @GetMapping("/{id}/history")
     @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
     public ResponseEntity<List<CandidateHistoryItem>> getHistory(@PathVariable Long id) {

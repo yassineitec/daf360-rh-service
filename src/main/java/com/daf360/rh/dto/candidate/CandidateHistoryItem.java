@@ -40,6 +40,8 @@ public class CandidateHistoryItem {
      * the action has no outcome of its own (a profile edit, a CV upload).
      */
     private String status;
+    /** Status before the action, when the action log kept it; null otherwise. */
+    private String previousStatus;
     /** Facts of the action (round, proposedSalary, interviewType, email…), shown as detail. */
     private Map<String, String> details;
 

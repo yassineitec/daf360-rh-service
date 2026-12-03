@@ -69,6 +69,8 @@ public class TeletravailService {
     private static final BigDecimal HALF = new BigDecimal("0.5");
 
     private final TeletravailRepository repository;
+    /** Every step of a request, for the chronology in its detail (see RequestHistoryRecorder). */
+    private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
     private final LeaveRequestRepository leaveRepository;
     private final LeaveApproverService approvers;
     private final WorkingDayCalculator calendar;
@@ -146,6 +148,8 @@ public class TeletravailService {
             assertBalanceAbsorbs(collaborateurId, jours, rules, null);
         }
         Teletravail saved = repository.save(t);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.TELETRAVAIL, saved.getId(), settle ? "SETTLE" : "SUBMIT", actorId,
+                null, historyRecorder.snapshot(saved), null);
 
         if (!settle) {
             notify("TELETRAVAIL_SUBMITTED", saved, saved.getResponsableId(), Map.of());
@@ -164,6 +168,7 @@ public class TeletravailService {
     @Transactional
     public Teletravail update(Long id, TeletravailCreate dto, Long actorId, boolean canSettle) {
         Teletravail existing = require(id);
+        Map<String, String> historyBefore = historyRecorder.snapshot(existing);
 
         if (!existing.isPending()) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS,
@@ -196,7 +201,10 @@ public class TeletravailService {
         existing.setReason(dto.getReason());
         if (dto.getResponsableId() != null) existing.setResponsableId(dto.getResponsableId());
         existing.setResponsableAdjointId(dto.getResponsableAdjointId());
-        return repository.save(existing);
+        Teletravail saved = repository.save(existing);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.TELETRAVAIL, saved.getId(), "UPDATE", actorId,
+                historyBefore, historyRecorder.snapshot(saved), null);
+        return saved;
     }
 
     // ═══ Deciding ════════════════════════════════════════════════════════════
@@ -204,6 +212,7 @@ public class TeletravailService {
     @Transactional
     public Teletravail decide(Long id, TeletravailDecision decision, Long actorId, boolean canSettle) {
         Teletravail t = require(id);
+        DemandeEtat historyFrom = t.getEtatDemande();
 
         // The timesheet re-approved a decided request and debited the balance a second time.
         if (!t.isPending()) {
@@ -233,6 +242,9 @@ public class TeletravailService {
         t.setDecidedBy(actorId);
 
         Teletravail saved = repository.save(t);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.TELETRAVAIL, saved.getId(),
+                Boolean.TRUE.equals(decision.getApproved()) ? "APPROVE" : "REJECT", actorId,
+                historyFrom, saved.getEtatDemande(), saved.getMotifRefus());
         notify("TELETRAVAIL_DECIDED", saved, saved.getCollaborateurId(), Map.of(
                 "decision", Boolean.TRUE.equals(decision.getApproved()) ? "validée" : "refusée",
                 "motifRefus", saved.getMotifRefus() == null ? "" : "Motif : " + saved.getMotifRefus()));
@@ -255,10 +267,13 @@ public class TeletravailService {
             throw new AppException(ErrorCode.INVALID_TRANSITION, "Un motif est requis pour retirer une demande.");
         }
 
+        DemandeEtat historyFrom = t.getEtatDemande();
         t.setEtatDemande(DemandeEtat.ARCHIVE);
         t.setMotifAnnulation(motif.trim());
         t.setDecidedBy(actorId);
         Teletravail saved = repository.save(t);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.TELETRAVAIL, saved.getId(), "WITHDRAW", actorId,
+                historyFrom, saved.getEtatDemande(), motif);
 
         notify("TELETRAVAIL_WITHDRAWN", saved, saved.getResponsableId(), Map.of("motif", motif.trim()));
         notify("TELETRAVAIL_WITHDRAWN", saved, saved.getResponsableAdjointId(), Map.of("motif", motif.trim()));
@@ -277,6 +292,7 @@ public class TeletravailService {
         if (t.getEtatDemande() == DemandeEtat.ARCHIVE) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS, "Cette demande est déjà archivée.");
         }
+        DemandeEtat historyFrom = t.getEtatDemande();
         if (t.isBalanceDebited()) {
             addToBalance(t.getCollaborateurId(), t.getJours());
             t.setBalanceDebited(false);
@@ -284,6 +300,8 @@ public class TeletravailService {
         t.setEtatDemande(DemandeEtat.ARCHIVE);
         t.setDecidedBy(actorId);
         Teletravail saved = repository.save(t);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.TELETRAVAIL, saved.getId(), "ARCHIVE", actorId,
+                historyFrom, saved.getEtatDemande(), null);
         // HR's removal — the employee is told, rather than finding the day gone.
         if (!saved.getCollaborateurId().equals(actorId)) {
             notify("TELETRAVAIL_CANCELLED", saved, saved.getCollaborateurId(),
@@ -575,6 +593,7 @@ public class TeletravailService {
         for (DemandeEtat e : DemandeEtat.values()) out.put(e.name(), 0L);
         long total = 0;
         for (Object[] row : rows) {
+            if (row[0] == null) continue;   // demandes sans état en base : hors compteurs, pas de NPE
             long n = ((Number) row[1]).longValue();
             out.put(((DemandeEtat) row[0]).name(), n);
             total += n;

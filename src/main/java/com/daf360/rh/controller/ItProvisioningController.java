@@ -16,6 +16,7 @@ import java.util.List;
 public class ItProvisioningController {
 
     private final ItProvisioningService provisioningService;
+    private final com.daf360.rh.history.ItProvisioningActivityService activityService;
 
     @GetMapping("/pending")
     @PreAuthorize("hasPermission(null, 'IT_PROVISIONING')")
@@ -31,6 +32,13 @@ public class ItProvisioningController {
             // Drapeaux de la navbar : paysId=179,64 (absent = tout le périmètre du rôle).
             @RequestParam(required = false) List<Long> paysId) {
         return provisioningService.getAllList(paysId);
+    }
+
+    /** « Activité » panel of the file. */
+    @GetMapping("/{id}/historique")
+    @PreAuthorize("hasPermission(null, 'IT_PROVISIONING')")
+    public java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@PathVariable Long id) {
+        return activityService.getActivity(id);
     }
 
     @GetMapping("/{id}")

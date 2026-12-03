@@ -9,6 +9,7 @@ import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.AbsenceTypeRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -52,6 +53,13 @@ public class AbsenceTypeAdminService {
     private final AbsenceTypeRepository repository;
     private final JdbcTemplate jdbcTemplate;
 
+    /** Optional so the unit tests' constructor keeps working; the app always has it. */
+    @Autowired(required = false)
+    private AuditService auditService;
+
+    private static final com.fasterxml.jackson.databind.ObjectMapper ACTIVITY_JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
     // ═══ Read ════════════════════════════════════════════════════════════════
 
     /** The whole live catalogue, including inactive types — the admin sees everything. */
@@ -90,20 +98,25 @@ public class AbsenceTypeAdminService {
 
         replaceApproverRoles(saved.getId(), dto.getApproverRoleIds());
         log.info("Absence type {} created ({})", saved.getCode(), saved.getId());
-        return get(saved.getId());
+        AbsenceTypeDto created = get(saved.getId());
+        logActivity("CREATE_ABSENCE_TYPE", saved.getId(), Map.of(), snapshot(created));
+        return created;
     }
 
     /** The submitted code is ignored — see the class comment. */
     @Transactional
     public AbsenceTypeDto update(Long id, AbsenceTypeUpsert dto) {
         AbsenceType t = require(id);
+        Map<String, String> before = snapshot(get(id));
         validate(dto);
         apply(t, dto);
         repository.save(t);
 
         replaceApproverRoles(id, dto.getApproverRoleIds());
         log.info("Absence type {} updated", t.getCode());
-        return get(id);
+        AbsenceTypeDto updated = get(id);
+        logActivity("UPDATE_ABSENCE_TYPE", id, before, snapshot(updated));
+        return updated;
     }
 
     /**
@@ -113,6 +126,7 @@ public class AbsenceTypeAdminService {
     @Transactional
     public void retire(Long id) {
         AbsenceType t = require(id);
+        Map<String, String> retiredBefore = snapshot(get(id));
 
         long filed = countRequestsUsing(t.getCode());
         t.setDeleted(true);
@@ -123,15 +137,85 @@ public class AbsenceTypeAdminService {
 
         log.info("Absence type {} retired ({} request(s) already filed under it remain readable)",
                 t.getCode(), filed);
+        Map<String, String> retiredAfter = new java.util.LinkedHashMap<>();
+        retiredAfter.put("labelFr", retiredBefore.get("labelFr"));
+        retiredAfter.put("active", "false");
+        retiredAfter.put("deleted", "true");
+        Map<String, String> retiredOld = new java.util.LinkedHashMap<>();
+        retiredOld.put("labelFr", retiredBefore.get("labelFr"));
+        retiredOld.put("active", retiredBefore.get("active"));
+        retiredOld.put("deleted", "false");
+        logActivity("RETIRE_ABSENCE_TYPE", id, retiredOld, retiredAfter);
     }
 
     /** Toggle without opening the form — the commonest admin action by far. */
     @Transactional
     public AbsenceTypeDto setActive(Long id, boolean active) {
         AbsenceType t = require(id);
+        boolean was = Boolean.TRUE.equals(t.getActive());
         t.setActive(active);
         repository.save(t);
+        if (was != active) {
+            logActivity(active ? "ACTIVATE_ABSENCE_TYPE" : "DEACTIVATE_ABSENCE_TYPE", id,
+                    Map.of("active", String.valueOf(was)), Map.of("active", String.valueOf(active)));
+        }
         return get(id);
+    }
+
+    // ═══ Activity log ════════════════════════════════════════════════════════
+
+    /** The type as the « Activité » panel compares it — readable values, role names joined. */
+    private static Map<String, String> snapshot(AbsenceTypeDto d) {
+        Map<String, String> m = new java.util.LinkedHashMap<>();
+        m.put("code", d.code());
+        m.put("labelFr", d.labelFr());
+        m.put("labelEn", d.labelEn());
+        m.put("active", String.valueOf(d.active()));
+        m.put("tracksBalance", String.valueOf(d.tracksBalance()));
+        m.put("balanceField", d.balanceField());
+        m.put("includedInHrStats", String.valueOf(d.includedInHrStats()));
+        m.put("requiresJustification", String.valueOf(d.requiresJustification()));
+        m.put("maxDays", d.maxDays() != null ? String.valueOf(d.maxDays()) : null);
+        m.put("advanceNoticeDays", d.advanceNoticeDays() != null ? String.valueOf(d.advanceNoticeDays()) : null);
+        m.put("leaveGapDays", d.leaveGapDays() != null ? String.valueOf(d.leaveGapDays()) : null);
+        m.put("description", d.description() == null || d.description().isBlank() ? null : d.description());
+        m.put("displayOrder", String.valueOf(d.displayOrder()));
+        m.put("allowedGender", d.allowedGender());
+        m.put("managerCanView", String.valueOf(d.managerCanView()));
+        m.put("approverResolutionStrategy", d.approverResolutionStrategy());
+        m.put("approverRoles", d.approverRoles() == null || d.approverRoles().isEmpty() ? null
+                : String.join(", ", d.approverRoles().stream().map(AbsenceTypeDto.ApproverRoleDto::roleName).toList()));
+        return m;
+    }
+
+    /**
+     * One line in the action log, values as JSON {field: value} of what changed (all filled
+     * fields for a creation). Never fails the write it describes.
+     */
+    private void logActivity(String action, Long id, Map<String, String> before, Map<String, String> after) {
+        if (auditService == null) return;
+        try {
+            Map<String, String> b = new java.util.LinkedHashMap<>();
+            Map<String, String> a = new java.util.LinkedHashMap<>();
+            java.util.Set<String> keys = new java.util.LinkedHashSet<>(after.keySet());
+            keys.addAll(before.keySet());
+            for (String k : keys) {
+                String bv = before.get(k);
+                String av = after.get(k);
+                if (java.util.Objects.equals(bv, av)) continue;
+                if (bv != null) b.put(k, bv);
+                a.put(k, av);
+            }
+            // The label rides along so a line still names its type once the type is gone.
+            if (!a.containsKey("labelFr") && after.get("labelFr") != null) a.put("labelFr", after.get("labelFr"));
+            if (!b.containsKey("labelFr") && before.get("labelFr") != null) b.put("labelFr", before.get("labelFr"));
+            var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+            String actor = auth != null ? auth.getName() : "SYSTEM";
+            auditService.log(actor, action, "AbsenceType", id,
+                    b.isEmpty() ? null : ACTIVITY_JSON.writeValueAsString(b), ACTIVITY_JSON.writeValueAsString(a));
+        } catch (Exception e) {
+            log.warn("Absence type {} activity not logged: {}", id, e.getMessage());
+        }
     }
 
     // ═══ Rules ═══════════════════════════════════════════════════════════════

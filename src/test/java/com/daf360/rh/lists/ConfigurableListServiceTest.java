@@ -108,7 +108,7 @@ class ConfigurableListServiceTest {
                 eq("ConfigurableListValue"),
                 eq(20L),
                 anyString(),
-                isNull()
+                eq("listTypeId=" + userValue.getListTypeId())
         );
     }
 

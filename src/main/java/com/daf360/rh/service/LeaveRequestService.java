@@ -76,6 +76,8 @@ public class LeaveRequestService {
     private static final BigDecimal TOLERANCE = new BigDecimal("-3");
 
     private final LeaveRequestRepository repository;
+    /** Every step of a request, for the chronology in its detail (see RequestHistoryRecorder). */
+    private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
     private final AbsenceTypeRepository absenceTypes;
     private final LeaveApproverService approvers;
     private final WorkingDayCalculator workingDays;
@@ -205,6 +207,8 @@ public class LeaveRequestService {
                 .build();
 
         LeaveRequest saved = repository.save(entity);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(), settle ? "SETTLE" : "SUBMIT", actorId,
+                null, historyRecorder.snapshot(saved), null);
         log.info("Leave request {} created for user {} by {} ({} {} days, {} to {}){}",
                 saved.getId(), collaborateurId, actorId, dto.getType(), total, from, to,
                 settle ? " [régularisation]" : "");
@@ -239,6 +243,7 @@ public class LeaveRequestService {
     @Transactional
     public LeaveRequest update(Long id, LeaveRequestCreate dto, Long actorId, boolean canSettle) {
         LeaveRequest existing = require(id);
+        Map<String, String> historyBefore = historyRecorder.snapshot(existing);
 
         if (!existing.isPending() && !canSettle) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS,
@@ -345,6 +350,8 @@ public class LeaveRequestService {
         existing.setResponsableAdjointId(dto.getResponsableAdjointId());
 
         LeaveRequest saved = repository.save(existing);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(), "UPDATE", actorId,
+                historyBefore, historyRecorder.snapshot(saved), null);
 
         // A pending request re-addressed to somebody new lands in a queue that person was
         // never told about — tell them, as if it had just been filed. The previous approver
@@ -371,6 +378,7 @@ public class LeaveRequestService {
     @Transactional
     public LeaveRequest decide(Long id, LeaveDecisionRequest decision, Long actorId, boolean canSettle) {
         LeaveRequest request = require(id);
+        DemandeEtat historyFrom = request.getEtatDemande();
 
         if (!request.isPending()) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS,
@@ -398,6 +406,9 @@ public class LeaveRequestService {
         request.setDateValidation(LocalDate.now());
         request.setDecidedBy(actorId);
         LeaveRequest saved = repository.save(request);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(),
+                Boolean.TRUE.equals(decision.getApproved()) ? "APPROVE" : "REJECT", actorId,
+                historyFrom, saved.getEtatDemande(), saved.getMotifRefus());
 
         // The employee learns the verdict. Until this existed they found out by opening the
         // history and noticing — which is how the timesheet's EmailAspect earned its keep.
@@ -491,6 +502,7 @@ public class LeaveRequestService {
     @Transactional
     public LeaveRequest archive(Long id, Long actorId, String motifAnnulation) {
         LeaveRequest request = require(id);
+        DemandeEtat historyFrom = request.getEtatDemande();
 
         if (request.getEtatDemande() == DemandeEtat.VALIDE) {
             refund(request.getCollaborateurId(), requireType(request.getType()), request.getTotalJours());
@@ -500,7 +512,10 @@ public class LeaveRequestService {
         if (motifAnnulation != null && !motifAnnulation.isBlank()) {
             request.setMotifAnnulation(motifAnnulation.trim());
         }
-        return repository.save(request);
+        LeaveRequest saved = repository.save(request);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(), "ARCHIVE", actorId,
+                historyFrom, saved.getEtatDemande(), motifAnnulation);
+        return saved;
     }
 
     /**
@@ -536,10 +551,13 @@ public class LeaveRequestService {
                     "Un motif est requis pour retirer une demande.");
         }
 
+        DemandeEtat historyFrom = request.getEtatDemande();
         request.setEtatDemande(DemandeEtat.ARCHIVE);
         request.setDecidedBy(actorId);
         request.setMotifAnnulation(motif.trim());
         LeaveRequest saved = repository.save(request);
+        historyRecorder.recordStatus(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(), "WITHDRAW", actorId,
+                historyFrom, saved.getEtatDemande(), motif);
 
         // The approvers are told why it left their queue. A request that simply vanishes
         // reads as a bug; one that says "withdrawn, because…" reads as a decision.
@@ -580,6 +598,7 @@ public class LeaveRequestService {
                     "Seul un congé validé peut être modifié.");
         }
 
+        Map<String, String> historyBefore = historyRecorder.snapshot(request);
         AbsenceType type = requireType(request.getType());
         BigDecimal oldTotal = request.getTotalJours() == null ? BigDecimal.ZERO : request.getTotalJours();
         BigDecimal delta = newTotal.subtract(oldTotal);
@@ -594,7 +613,10 @@ public class LeaveRequestService {
         request.setDateFin(newTo);
         request.setTotalJours(newTotal);
         request.setDecidedBy(actorId);
-        return repository.save(request);
+        LeaveRequest saved = repository.save(request);
+        historyRecorder.record(com.daf360.rh.history.RequestHistoryRecorder.LEAVE, saved.getId(), "RESCHEDULE", actorId,
+                historyBefore, historyRecorder.snapshot(saved), null);
+        return saved;
     }
 
     // ═══ Balances ════════════════════════════════════════════════════════════
@@ -939,6 +961,7 @@ public class LeaveRequestService {
         Map<String, Long> counts = new java.util.LinkedHashMap<>();
         for (DemandeEtat e : DemandeEtat.values()) counts.put(e.name(), 0L);
         for (Object[] row : rows) {
+            if (row[0] == null) continue;   // demandes sans état en base : hors compteurs, pas de NPE
             counts.put(((DemandeEtat) row[0]).name(), ((Number) row[1]).longValue());
         }
         return counts;
@@ -1222,6 +1245,7 @@ public class LeaveRequestService {
         Map<String, Long> counts = new java.util.LinkedHashMap<>();
         for (DemandeEtat e : DemandeEtat.values()) counts.put(e.name(), 0L);
         for (Object[] row : repository.countByStateForUser(userId)) {
+            if (row[0] == null) continue;   // demandes sans état en base : hors compteurs, pas de NPE
             counts.put(((DemandeEtat) row[0]).name(), ((Number) row[1]).longValue());
         }
         return counts;
