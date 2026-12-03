@@ -11,6 +11,7 @@ import com.daf360.rh.domain.enums.MissionStatus;
 import com.daf360.rh.dto.mission.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.history.HistorySupport;
 import com.daf360.rh.repository.MissionChangeRequestRepository;
 import com.daf360.rh.repository.MissionExpenseRepository;
 import com.daf360.rh.repository.MissionRepository;
@@ -36,9 +37,10 @@ import java.util.stream.Collectors;
  * Two rules are enforced here and NOT by {@code @PreAuthorize}, because both need the row
  * (or the org chart) loaded and an annotation cannot do that:
  *
- *  - **who may plan for whom** — {@link #assertIsSubordinate}: the employee must be a
- *    descendant of the caller's role, in the caller's pays. Holding RH_CREATE_MISSION says
- *    you may plan missions, not that you may plan them for anyone in the company.
+ *  - **who may plan for whom** — {@link #assertInScope}: the employee must be an active
+ *    employee of a country the caller's role covers (its « Périmètre pays »), whatever
+ *    their role. Holding RH_CREATE_MISSION says you may plan missions, not that you may
+ *    plan them for countries outside your scope.
  *  - **whose mission this is** — {@link #assertIsOwnMission}: the self-service endpoints
  *    take no id from the client other than the mission's, so without this check any
  *    authenticated user could read or cancel someone else's trip.
@@ -64,40 +66,26 @@ public class MissionService {
     // ── Manager side ──────────────────────────────────────────────────────────
 
     /**
-     * The people the caller may plan a mission for: the holders of every role BELOW theirs
-     * in the org chart, restricted to their own pays.
+     * The people the caller may plan a mission for: every active employee of the countries
+     * their role covers (« Périmètre pays » — OWN / LIST / ALL, as the portal put it in the
+     * token), whatever their place in the org chart. The caller themselves is left out.
      *
-     * Same query as {@code UserSyncController.subordinatesForUser}, but anchored on the
-     * caller from the JWT instead of a {@code userId} path variable — that endpoint is an
-     * unauthenticated service-to-service one, and exposing it to a browser would let anyone
-     * enumerate any manager's team.
+     * NOT the role hierarchy (2026-12-03): the list used to hold only the holders of the
+     * roles below the caller's, so a planner saw the children roles' people and nobody else
+     * in their country. Who may plan is {@code RH_CREATE_MISSION}; for whom is the country scope.
      */
     @Transactional(readOnly = true)
     public List<MissionEligibleEmployeeDto> eligibleEmployees(Long callerId) {
         String sql = """
-                WITH descendants AS (
-                    SELECT r.id
-                    FROM Roles r
-                    WHERE r.parent_role_id = (SELECT cu.role_id FROM Users cu WHERE cu.id = ?)
-                      AND (r.deleted = 0 OR r.deleted IS NULL)
-                    UNION ALL
-                    SELECT c.id
-                    FROM Roles c
-                    JOIN descendants d ON c.parent_role_id = d.id
-                    WHERE (c.deleted = 0 OR c.deleted IS NULL)
-                )
                 SELECT u.id, u.fullName, COALESCE(u.email, u.username) AS email,
                        r.frenchName AS role_name, u.pays_id
                 FROM Users u
                 LEFT JOIN Roles r ON r.id = u.role_id
                 WHERE u.isActive = 1
                   AND u.is_employee = 1
-                  AND u.role_id IN (SELECT id FROM descendants)
                   AND u.id <> ?
-                  AND (
-                      u.pays_id = (SELECT cu2.pays_id FROM Users cu2 WHERE cu2.id = ?)
-                      OR (SELECT cu3.pays_id FROM Users cu3 WHERE cu3.id = ?) IS NULL
-                  )
+                """ + HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id") + """
+
                 ORDER BY u.fullName
                 """;
         return jdbcTemplate.query(sql, (rs, rn) -> new MissionEligibleEmployeeDto(
@@ -106,11 +94,11 @@ public class MissionService {
                 rs.getString("email"),
                 rs.getString("role_name"),
                 rs.getObject("pays_id", Long.class)
-        ), callerId, callerId, callerId, callerId);
+        ), callerId);
     }
 
     public MissionDto create(CreateMissionRequest req, Long callerId) {
-        assertIsSubordinate(callerId, req.getEmployeeUserId());
+        assertInScope(callerId, req.getEmployeeUserId());
         assertPeriod(req.getStartDate(), req.getEndDate());
         assertResponsable(req.getResponsableUserId(), req.getResponsableName());
         assertDestination(req.getScope(), req.getDestinationPaysId(), req.getCountryLabel());
@@ -574,16 +562,16 @@ public class MissionService {
     // ── Guards ────────────────────────────────────────────────────────────────
 
     /**
-     * The employee must be a role-descendant of the caller, in the caller's pays. Reuses
-     * {@link #eligibleEmployees} rather than a second query, so the picker the manager sees
+     * The employee must be an active employee of a country the caller's role covers. Reuses
+     * {@link #eligibleEmployees} rather than a second query, so the picker the planner sees
      * and the set the server accepts cannot drift apart.
      */
-    private void assertIsSubordinate(Long callerId, Long employeeUserId) {
+    private void assertInScope(Long callerId, Long employeeUserId) {
         boolean allowed = eligibleEmployees(callerId).stream()
                 .anyMatch(e -> Objects.equals(e.id(), employeeUserId));
         if (!allowed) {
             throw new AppException(ErrorCode.FORBIDDEN,
-                    "Cette personne ne fait pas partie de votre équipe");
+                    "Ce collaborateur est hors de votre périmètre pays");
         }
     }
 

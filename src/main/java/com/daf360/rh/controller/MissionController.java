@@ -39,7 +39,7 @@ public class MissionController {
 
     // ── Manager ───────────────────────────────────────────────────────────────
 
-    /** The caller's own team — who they may plan a mission for, and pick as responsable. */
+    /** Every active employee of the caller's country scope — who they may plan a mission for, and pick as responsable. */
     @GetMapping("/eligible-employees")
     @PreAuthorize("hasAuthority('RH_CREATE_MISSION')")
     public List<MissionEligibleEmployeeDto> eligibleEmployees(Authentication auth) {
