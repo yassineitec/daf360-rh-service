@@ -1,6 +1,7 @@
 package com.daf360.rh.service;
 
 import com.daf360.rh.common.PermissionCatalog;
+import com.daf360.rh.common.PermissionDescriptions;
 import com.daf360.rh.domain.PaysScopeMode;
 import com.daf360.rh.domain.Role;
 import com.daf360.rh.dto.admin.CreateRoleRequest;
@@ -430,10 +431,14 @@ public class RoleService {
                 .map(group -> PermissionGroupResponse.builder()
                         .groupName(group.label())
                         .permissions(group.codes().stream()
-                                .map(code -> PermissionCodeResponse.builder()
-                                        .code(code)
-                                        .label(code)
-                                        .build())
+                                .map(code -> {
+                                    PermissionDescriptions.Info info = PermissionDescriptions.of(code);
+                                    return PermissionCodeResponse.builder()
+                                            .code(code)
+                                            .label(info.label())
+                                            .description(info.description())
+                                            .build();
+                                })
                                 .toList())
                         .build())
                 .toList();
