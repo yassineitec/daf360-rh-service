@@ -17,6 +17,7 @@ import java.util.List;
 public class ContractHistoryController {
 
     private final ContractHistoryService service;
+    private final com.daf360.rh.security.ProfileAccess profileAccess;
 
     // ── TypeContrat reference ─────────────────────────────────────────────────
 
@@ -41,23 +42,31 @@ public class ContractHistoryController {
 
     // ── Contract history ──────────────────────────────────────────────────────
 
-    // Contrats tab — RH_VIEW_CONTRACTS, the lifecycle codes or a profile write code.
+    // Contrats tab — the contract codes (review RH-002, ProfileAccess.CONTRACTS).
+    // The net salary of each entry: Rémunération readers only (review RH-002).
     @GetMapping("/api/hr/profiles/{profileId}/contrats")
     @PreAuthorize("@profileAccess.canReadContracts(authentication)")
-    public ResponseEntity<List<ContractHistoryDto>> getHistory(@PathVariable Long profileId) {
-        return ResponseEntity.ok(service.getHistory(profileId));
+    public ResponseEntity<List<ContractHistoryDto>> getHistory(@PathVariable Long profileId,
+                                                               Authentication auth) {
+        List<ContractHistoryDto> rows = service.getHistory(profileId);
+        if (!profileAccess.canReadSalary(auth)) rows.forEach(r -> r.setSalaireNet(null));
+        return ResponseEntity.ok(rows);
     }
 
     @GetMapping("/api/hr/profiles/{profileId}/contrats/actif")
     @PreAuthorize("@profileAccess.canReadContracts(authentication)")
-    public ResponseEntity<ContractHistoryDto> getActiveContract(@PathVariable Long profileId) {
+    public ResponseEntity<ContractHistoryDto> getActiveContract(@PathVariable Long profileId,
+                                                                Authentication auth) {
         ContractHistoryDto active = service.getActiveContract(profileId);
         if (active == null) return ResponseEntity.noContent().build();
+        if (!profileAccess.canReadSalary(auth)) active.setSalaireNet(null);
         return ResponseEntity.ok(active);
     }
 
+    // Written by « Nouveau contrat » right after the lifecycle contract — same code
+    // (RH_CREATE_CONTRACT, review RH-002).
     @PostMapping("/api/hr/profiles/{profileId}/contrats")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('RH_CREATE_CONTRACT')")
     public ResponseEntity<ContractHistoryDto> addContract(
             @PathVariable Long profileId,
             @Valid @RequestBody CreateContractRequest req,

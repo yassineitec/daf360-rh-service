@@ -1541,6 +1541,11 @@ public class EmployeeProfileService {
         applyRegime(dto, profile);
         // Three groups, three rules (security/ProfileAccess): identity + bank, CNSS (payroll
         // reads it for declarations), and the net salaries (Rémunération readers).
+        // Review RH-002: the dossier also opens for single-section codes (IT, contracts,
+        // documents, pay…); they get the header data but not the person's private details.
+        if (!profileAccess.canReadPersonal(profile, auth)) {
+            maskPersonalFields(dto);
+        }
         if (!profileAccess.canReadSensitive(profile, auth)) {
             maskSensitiveFields(dto);
         }
@@ -1590,6 +1595,23 @@ public class EmployeeProfileService {
             log.warn("Regime of profile {} could not be resolved for the profile response: {}",
                     profile.getId(), e.getMessage());
         }
+    }
+
+    /** Identity, contact and emergency contact — the Identité block and the Contact tab. */
+    private void maskPersonalFields(EmployeeProfileResponseDto dto) {
+        dto.setDateOfBirth(null);
+        dto.setGender(null);
+        dto.setNationalityId(null);
+        dto.setNationality(null);
+        dto.setMaritalStatus(null);
+        dto.setNumberOfChildren(null);
+        dto.setPersonalEmail(null);
+        dto.setPhone(null);
+        dto.setPersonalPhone(null);
+        dto.setPersonalAddress(null);
+        dto.setEmergencyContactName(null);
+        dto.setEmergencyContactRelation(null);
+        dto.setEmergencyContactPhone(null);
     }
 
     private void maskSensitiveFields(EmployeeProfileResponseDto dto) {

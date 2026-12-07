@@ -115,6 +115,7 @@ public final class PermissionDescriptions {
         Map.entry("RH_SUPER_ADMIN", new Info("Super administrateur RH (toutes entités)", "Choisir n'importe quelle entité sur les écrans d'administration limités à son propre pays.")),
         Map.entry("RH_SUSPEND_PROFILE", new Info("Suspendre un salarié", "Suspendre ou réactiver un dossier salarié.")),
         Map.entry("RH_VALIDATE_CDI_CONVERSION", new Info("Valider une conversion CDI", "Valider sur le plan technique et salarial une demande de conversion CDI.")),
+        Map.entry("RH_VALIDATE_EMPLOYEE_DOCUMENTS", new Info("Valider les documents du dossier", "Valider ou refuser une pièce téléversée dans l'onglet Documents du dossier salarié.")),
         Map.entry("RH_VALIDATE_INTERVIEW", new Info("Valider les entretiens", "Rendre la décision RH (réussi / échoué) à partir des PV d'entretien.")),
         Map.entry("RH_VALIDATE_OFFBOARDING", new Info("Valider un départ", "Valider et clôturer un dossier d'offboarding.")),
         Map.entry("RH_VALIDATE_TRIAL_PERIOD", new Info("Décider la période d'essai", "Confirmer, prolonger ou rompre une période d'essai.")),

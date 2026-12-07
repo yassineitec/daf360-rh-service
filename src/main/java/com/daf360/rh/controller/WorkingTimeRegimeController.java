@@ -209,7 +209,8 @@ public class WorkingTimeRegimeController {
 
     /** GET /api/hr/profiles/{id}/regime/assignments — personal assignments in force or scheduled. */
     @GetMapping("/api/hr/profiles/{id}/regime/assignments")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES','HR_UPDATE_PROFILE')")
+    // Review RH-002: the personal regimes are shown to every reader of the Emploi tab.
+    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES','HR_UPDATE_PROFILE') or @profileAccess.canReadPersonal(#id, authentication)")
     public ResponseEntity<List<EmployeeRegimeAssignmentDto>> listAssignments(@PathVariable Long id) {
         return ResponseEntity.ok(regimeService.listEmployeeAssignments(id));
     }

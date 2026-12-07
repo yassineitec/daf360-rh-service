@@ -31,7 +31,7 @@ public class ItAssetAssignmentController {
 
     private static final String READ_AUTH = "@profileAccess.canReadItAssets(authentication)";
     private static final String WRITE_AUTH =
-            "hasAnyAuthority('RH_MANAGE_IT_ASSETS','IT_PROVISIONING','HR_ADMIN_ROLES','ADMIN_ROLES')";
+            "hasAnyAuthority('RH_MANAGE_IT_ASSETS','IT_PROVISIONING')";   // review RH-002: no role-admin codes
 
     private final ItAssetAssignmentService service;
 

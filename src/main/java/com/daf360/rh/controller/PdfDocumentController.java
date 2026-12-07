@@ -26,6 +26,17 @@ public class PdfDocumentController {
 
     private final PdfDocumentService pdfService;
 
+    /**
+     * The two attestations that print the salary (review RH-002): HR_UPDATE_PROFILE plus a
+     * Rémunération read code — except when generated for an employee's own approved request
+     * (a requestId is sent from « Demandes RH »), which stays on HR_UPDATE_PROFILE until that
+     * page is reviewed (RH-019).
+     */
+    private static final String SALARY_DOC_AUTH =
+            "hasAuthority('HR_UPDATE_PROFILE') and ("
+            + "hasAnyAuthority('PAYROLL_VIEW_EMPLOYEE_CONFIG', 'PAYROLL_MANAGE_EMPLOYEE_CONFIG')"
+            + " or #body['requestId'] != null)";
+
     // -------------------------------------------------------------------------
     // Functional interface for uniform error handling
     // -------------------------------------------------------------------------
@@ -80,7 +91,7 @@ public class PdfDocumentController {
     }
 
     @PostMapping("/attestation-salaire")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE')")
+    @PreAuthorize(SALARY_DOC_AUTH)
     public ResponseEntity<Object> generateAttestationSalaire(
             @RequestBody Map<String, Object> body,
             Authentication auth) {
@@ -119,7 +130,7 @@ public class PdfDocumentController {
     }
 
     @PostMapping("/attestation-domiciliation-salaire")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE')")
+    @PreAuthorize(SALARY_DOC_AUTH)
     public ResponseEntity<Object> generateAttestationDomiciliationSalaire(
             @RequestBody Map<String, Object> body,
             Authentication auth) {

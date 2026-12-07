@@ -31,6 +31,8 @@ public class ProfileAccess {
     public static final String VIEW_PROFILE_SENSITIVE  = "RH_VIEW_PROFILE_SENSITIVE";
     public static final String VIEW_EMPLOYEE_DOCUMENTS = "RH_VIEW_EMPLOYEE_DOCUMENTS";
     public static final String VIEW_IT_ASSETS          = "RH_VIEW_IT_ASSETS";
+    /** Valider / Refuser a filed piece of the Documents tab — its own code since review RH-002. */
+    public static final String VALIDATE_EMPLOYEE_DOCUMENTS = "RH_VALIDATE_EMPLOYEE_DOCUMENTS";
 
     /** Codes that edit the dossier itself — each one implies reading it. */
     private static final Set<String> PROFILE_WRITE = Set.of(
@@ -45,8 +47,34 @@ public class ProfileAccess {
             "PAYROLL_VIEW_INDIVIDUAL", "PAYROLL_VIEW_RESULTS", "PAYROLL_RUN_ENGINE",
             "PAYROLL_VIEW_EMPLOYEE_CONFIG", "PAYROLL_MANAGE_EMPLOYEE_CONFIG", "PAYROLL_SUPER_ADMIN");
 
-    /** Emploi + Contact tabs, and the full profile read. */
+    /**
+     * Personal data of the dossier (identity, contact, emergency contact — the Emploi and
+     * Contact tabs). Unchanged by review RH-002, so every screen that read them still does;
+     * the extra codes of {@link #DETAIL} get these fields masked (see canReadPersonal).
+     */
     static final Set<String> PROFILE = union(Set.of(VIEW_PROFILES), PROFILE_WRITE, PAYROLL_INDIVIDUAL);
+
+    /** Contrats tab (review RH-002): the contract codes only. */
+    static final Set<String> CONTRACTS = Set.of(
+            "RH_VIEW_CONTRACTS", "RH_CREATE_CONTRACT", "RH_MANAGE_LIFECYCLE", "RH_VALIDATE_TRIAL_PERIOD",
+            "RH_REQUEST_CDI_CONVERSION");
+
+    /** Matériel IT tab (review RH-002): the IT codes only. */
+    static final Set<String> IT_ASSETS = Set.of(VIEW_IT_ASSETS, "RH_MANAGE_IT_ASSETS", "IT_PROVISIONING");
+
+    /**
+     * Opening the dossier (GET /profiles/{id}) — review RH-002: every code one of the page's
+     * sections or actions uses, so a holder of a single section code (IT, contracts, pay,
+     * documents…) can reach that section. Its personal fields stay masked unless the caller is
+     * also in {@link #PROFILE}. ADMIN_ROLES no longer opens a dossier.
+     * Mirror: PROFILE_ACCESS.DETAIL in the rh-frontend (+ the payroll codes, whose screens read it).
+     */
+    static final Set<String> DETAIL = union(
+            minus(PROFILE, "ADMIN_ROLES"),
+            Set.of(VIEW_PROFILE_SENSITIVE, VIEW_EMPLOYEE_DOCUMENTS, VALIDATE_EMPLOYEE_DOCUMENTS,
+                   "RH_VALIDATE_CDI_CONVERSION", "RH_ARBITRATE_CDI_CONVERSION",
+                   "RH_MANAGE_OFFBOARDING", "ADMIN_REGIMES"),
+            CONTRACTS, IT_ASSETS);
 
     /**
      * The directory (name, grade, department, entity, status) — also the employee picker of
@@ -84,19 +112,13 @@ public class ProfileAccess {
      * {@link #SENSITIVE} too (see {@link #SENSITIVE_DOCUMENT_TYPES}); the Historique documents
      * (SharePoint dossier, payslips included) needs {@link #SENSITIVE}.
      */
-    static final Set<String> DOCUMENTS = Set.of(
-            VIEW_EMPLOYEE_DOCUMENTS,
-            "HR_CREATE_PROFILE", "HR_UPDATE_PROFILE", "HR_ARCHIVE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES");
+    static final Set<String> DOCUMENTS = Set.of(VIEW_EMPLOYEE_DOCUMENTS, "HR_UPDATE_PROFILE");
 
-    /** Contrats tab — the profile's contract history and the lifecycle contracts. */
-    static final Set<String> CONTRACTS = Set.of(
-            "RH_VIEW_CONTRACTS", "RH_MANAGE_LIFECYCLE", "RH_CREATE_CONTRACT",
-            "HR_CREATE_PROFILE", "HR_UPDATE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES");
-
-    /** Matériel IT tab (laptops, phones, SIM cards…). */
-    static final Set<String> IT_ASSETS = Set.of(
-            VIEW_IT_ASSETS, "RH_MANAGE_IT_ASSETS", "IT_PROVISIONING",
-            "HR_CREATE_PROFILE", "HR_UPDATE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES");
+    /**
+     * Opening a filed piece and the « Présents sur SharePoint uniquement » block — review
+     * RH-002: the documents read code only (the employee still opens their own).
+     */
+    static final Set<String> DOCUMENT_FILES = Set.of(VIEW_EMPLOYEE_DOCUMENTS);
 
     /** Leave balances shown on the profile: the profile readers plus the leave desks. */
     static final Set<String> LEAVE_BALANCES = union(PROFILE,
@@ -115,7 +137,28 @@ public class ProfileAccess {
     }
 
     public boolean canReadProfile(Long profileId, Authentication auth) {
+        return hasAny(auth, DETAIL) || isOwner(profileId, auth);
+    }
+
+    /** Identity / contact / emergency fields of a dossier the caller may open (review RH-002). */
+    public boolean canReadPersonal(EmployeeProfile profile, Authentication auth) {
+        return hasAny(auth, PROFILE)
+                || (profile != null && isUser(profile.getUserId(), auth));
+    }
+
+    /** Same rule by id — the personal regimes listed on the Emploi tab. */
+    public boolean canReadPersonal(Long profileId, Authentication auth) {
         return hasAny(auth, PROFILE) || isOwner(profileId, auth);
+    }
+
+    /** Salary amounts outside the profile itself (contract log) — no owner rule, an RH tool. */
+    public boolean canReadSalary(Authentication auth) {
+        return hasAny(auth, SALARY);
+    }
+
+    /** A filed piece's bytes, and the SharePoint folder of a type (review RH-002). */
+    public boolean canOpenDocumentFiles(Long profileId, Authentication auth) {
+        return hasAny(auth, DOCUMENT_FILES) || isOwner(profileId, auth);
     }
 
     public boolean canReadSensitive(Long profileId, Authentication auth) {
@@ -208,6 +251,12 @@ public class ProfileAccess {
             if (code != null && code.startsWith(prefix)) return true;
         }
         return false;
+    }
+
+    private static Set<String> minus(Set<String> set, String code) {
+        java.util.Set<String> out = new java.util.HashSet<>(set);
+        out.remove(code);
+        return Set.copyOf(out);
     }
 
     @SafeVarargs

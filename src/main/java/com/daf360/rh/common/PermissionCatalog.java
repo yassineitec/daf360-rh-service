@@ -118,6 +118,8 @@ public final class PermissionCatalog {
     public static final String RH_VIEW_PROFILES             = "RH_VIEW_PROFILES";
     public static final String RH_VIEW_PROFILE_SENSITIVE    = "RH_VIEW_PROFILE_SENSITIVE";
     public static final String RH_VIEW_EMPLOYEE_DOCUMENTS   = "RH_VIEW_EMPLOYEE_DOCUMENTS";
+    /** Valider / Refuser a filed piece of the Documents tab (permissions review RH-002, V144). */
+    public static final String RH_VALIDATE_EMPLOYEE_DOCUMENTS = "RH_VALIDATE_EMPLOYEE_DOCUMENTS";
 
     // ── Entretiens (V37) ──────────────────────────────────────────────────────
     public static final String RH_ADMIN_INTERVIEW_TYPES     = "RH_ADMIN_INTERVIEW_TYPES";
@@ -260,6 +262,8 @@ public final class PermissionCatalog {
                                                      VIEW_AUDIT_LOG)),
         new PermGroup("Dossier salarié (lecture)",
                                              List.of(RH_VIEW_PROFILES, RH_VIEW_PROFILE_SENSITIVE, RH_VIEW_EMPLOYEE_DOCUMENTS)),
+        new PermGroup("Dossier salarié (documents)",
+                                             List.of(RH_VALIDATE_EMPLOYEE_DOCUMENTS)),
         new PermGroup("Module RH",           List.of(HR_CREATE_PROFILE, HR_UPDATE_PROFILE, HR_ARCHIVE_PROFILE, HR_ONBOARDING, CREATE_CANDIDATE, EDIT_CANDIDATE, ACCEPT_REJECT_CANDIDATE, RH_VIEW_RECRUITMENT_DEMAND, RH_CREATE_RECRUITMENT_DEMAND, RH_APPROVE_RECRUITMENT_DEMAND, RH_HIRE_CANDIDATE, APPROVE_HIRING_COST, RH_MANAGE_PAYSLIPS)),
         new PermGroup("Cycle de vie",        List.of(RH_VIEW_CONTRACTS, RH_CREATE_CONTRACT, RH_MANAGE_LIFECYCLE, RH_VALIDATE_TRIAL_PERIOD, RH_MANAGE_ALERTS, RH_MANAGE_OFFBOARDING, RH_VALIDATE_OFFBOARDING, RH_COMPLETE_OFFBOARDING_TASK, RH_CONDUCT_EXIT_INTERVIEW, RH_OFFBOARDING_STAGE_HANDOVER, RH_OFFBOARDING_STAGE_IT, RH_OFFBOARDING_STAGE_PAYROLL, RH_SUSPEND_PROFILE,
                                                      RH_REQUEST_CDI_CONVERSION, RH_VALIDATE_CDI_CONVERSION, RH_ARBITRATE_CDI_CONVERSION)),

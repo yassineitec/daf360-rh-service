@@ -131,7 +131,8 @@ public class EmployeeProfileController {
      * Required: HR_MANAGER
      */
     @PostMapping("/{id}/lifecycle")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ARCHIVE_PROFILE')")
+    // « Changer le statut » — review RH-002 adds HR_CREATE_PROFILE.
+    @PreAuthorize("hasAnyAuthority('HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE', 'HR_ARCHIVE_PROFILE')")
     public ResponseEntity<EmployeeProfileResponseDto> transition(
             @PathVariable Long id,
             @Valid @RequestBody LifecycleTransitionDto dto,
@@ -305,7 +306,8 @@ public class EmployeeProfileController {
      * Update Users table fields (fullName, roleId) for a given user.
      */
     @PatchMapping("/users/{userId}")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','ADMIN_ROLES','HR_ADMIN_ROLES')")
+    // Prénom / Nom of the dossier — review RH-002: HR_UPDATE_PROFILE only.
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE')")
     public ResponseEntity<Void> updateUserFields(
             @PathVariable Long userId,
             @RequestBody Map<String, Object> body,
@@ -342,7 +344,9 @@ public class EmployeeProfileController {
      * Accepts: multipart/form-data with field "file"
      */
     @PostMapping(value = "/{id}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES')")
+    // Review RH-002: no role-admin codes. HR_CREATE_PROFILE stays for the onboarding photo
+    // (RH-015) and the creation page (RH-003).
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE')")
     public ResponseEntity<EmployeeProfileResponseDto> uploadPhoto(
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file,
