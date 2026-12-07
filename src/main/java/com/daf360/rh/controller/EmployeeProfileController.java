@@ -306,8 +306,10 @@ public class EmployeeProfileController {
      * Update Users table fields (fullName, roleId) for a given user.
      */
     @PatchMapping("/users/{userId}")
-    // Prénom / Nom of the dossier — review RH-002: HR_UPDATE_PROFILE only.
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE')")
+    // Prénom / Nom of the dossier — review RH-002: HR_UPDATE_PROFILE; review RH-003 adds
+    // HR_CREATE_PROFILE, which the creation page sends right after POST /profiles (the name
+    // typed by a creator without HR_UPDATE_PROFILE used to be dropped silently).
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_CREATE_PROFILE')")
     public ResponseEntity<Void> updateUserFields(
             @PathVariable Long userId,
             @RequestBody Map<String, Object> body,
