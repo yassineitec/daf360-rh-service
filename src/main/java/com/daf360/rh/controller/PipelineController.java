@@ -91,9 +91,11 @@ public class PipelineController {
      * GET /api/hr/pipeline/archived
      * Every ARCHIVED candidature with why it was archived (V137) — the « Archivés » column of
      * the Pipeline RH board. Same read gate as the board's « Candidat » column.
+     * Review RH-006: the codes of the « Candidats » page (RH-004) — RH_HIRE_CANDIDATE opens the
+     * page so it reads the tab; EDIT_CANDIDATE no longer reaches it. Only this tab calls it.
      */
     @GetMapping("/archived")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','EDIT_CANDIDATE','CREATE_CANDIDATE','HR_ONBOARDING')")
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public ResponseEntity<List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto>> getArchived() {
         return ResponseEntity.ok(pipelineService.getArchived());
     }
