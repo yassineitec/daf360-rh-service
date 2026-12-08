@@ -40,7 +40,10 @@ public class CandidateController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    // « Nouveau candidat » — review RH-004: CREATE_CANDIDATE, the code that shows the button
+    // (was HR_ONBOARDING: a CREATE_CANDIDATE-only user saw the button and got a 403). V145
+    // grants CREATE_CANDIDATE to the HR_ONBOARDING roles so nobody loses creation.
+    @PreAuthorize("hasPermission(null, 'CREATE_CANDIDATE')")
     public CandidateResponse create(@Valid @RequestBody CreateCandidateRequest request,
                                     Authentication auth) {
         return candidateService.createCandidate(request, actorId(auth));
@@ -116,7 +119,10 @@ public class CandidateController {
 
     /** Upload CV (PDF / DOC / DOCX, max 10 MB). Replaces any previous file. */
     @PostMapping(value = "/{id}/cv", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasPermission(null, 'EDIT_CANDIDATE') or hasPermission(null, 'HR_ONBOARDING')")
+    // Review RH-004 adds CREATE_CANDIDATE: the creation form uploads the CV right after
+    // POST /candidates — without it a creator's CV was refused.
+    @PreAuthorize("hasPermission(null, 'EDIT_CANDIDATE') or hasPermission(null, 'HR_ONBOARDING')"
+            + " or hasPermission(null, 'CREATE_CANDIDATE')")
     public CandidateResponse uploadCv(@PathVariable Long id,
                                       @RequestParam("file") MultipartFile file,
                                       Authentication auth) {

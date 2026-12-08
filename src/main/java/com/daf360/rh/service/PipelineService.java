@@ -1,5 +1,6 @@
 package com.daf360.rh.service;
 
+import com.daf360.rh.common.PermissionCatalog;
 import com.daf360.rh.domain.enums.CandidateStatus;
 import com.daf360.rh.pipeline.PipelineSupport;
 import com.daf360.rh.dto.pipeline.KanbanCandidateDto;
@@ -14,6 +15,8 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -564,6 +567,13 @@ public class PipelineService {
 
     // ── Internal helpers ───────────────────────────────────────────────────────
 
+    /** The caller holds RH_HIRE_CANDIDATE (review RH-004: offer salaries on the board). */
+    private static boolean callerCanHire() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> PermissionCatalog.RH_HIRE_CANDIDATE.equals(a.getAuthority()));
+    }
+
     private KanbanCandidateDto rowToKanbanDto(Map<String, Object> r) {
         String status   = str(r, "status");
         String stage    = PipelineSupport.stageKey(status);
@@ -594,8 +604,11 @@ public class PipelineService {
         // ── Entretien / Offre per-column card data ──────────────────────────────
         String interviewLocation = str(r, "next_interview_location");
         String currency = currencyOf(str(r, "pays_devise"), str(r, "pays_iso"));
-        String askedSalary = formatSalary(r.get("offer_asked_salary"), currency);
-        String proposedSalary = formatSalary(r.get("offer_salary"), currency);
+        // Offer amounts only for RH_HIRE_CANDIDATE, the code that prepares and sends the offer
+        // (review RH-004). Every other board reader gets null.
+        boolean canHire = callerCanHire();
+        String askedSalary = canHire ? formatSalary(r.get("offer_asked_salary"), currency) : null;
+        String proposedSalary = canHire ? formatSalary(r.get("offer_salary"), currency) : null;
         String offerExpiry = formatDateFr(r.get("offer_expiry"), "dd/MM/yyyy");
         String offerStatus = str(r, "offer_status");
 
