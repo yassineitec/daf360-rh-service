@@ -29,6 +29,17 @@ public class InterviewAccess {
     private static final Set<String> FULL_RECORD = Set.of(
             PermissionCatalog.HR_ONBOARDING, PermissionCatalog.IT_PROVISIONING);
 
+    /**
+     * Who opens the candidate page (review RH-009): every code one of its elements uses. They
+     * read the record; salaries stay with {@link #FULL_RECORD} (RH-009 line 20, salary rule
+     * pending) and the IT file too. Mirror of rh-frontend CANDIDATE_ACCESS.DETAIL.
+     */
+    private static final Set<String> DETAIL_READERS = Set.of(
+            PermissionCatalog.VIEW_CANDIDATES, PermissionCatalog.HR_ONBOARDING,
+            PermissionCatalog.IT_PROVISIONING, PermissionCatalog.RH_HIRE_CANDIDATE,
+            PermissionCatalog.ACCEPT_REJECT_CANDIDATE, PermissionCatalog.RH_MANAGE_INTERVIEWS,
+            PermissionCatalog.RH_VALIDATE_INTERVIEW, PermissionCatalog.RH_VIEW_INTERVIEW_REPORTS);
+
     /** Every PV of the candidate, whoever wrote it. */
     private static final Set<String> ALL_REPORTS = Set.of(
             PermissionCatalog.RH_VALIDATE_INTERVIEW, PermissionCatalog.RH_VIEW_INTERVIEW_REPORTS);
@@ -91,16 +102,20 @@ public class InterviewAccess {
                 || isInterviewerOf(candidateId);
     }
 
-    /** GET /candidates/{id}: full access, or a panel member (served a reduced record). */
+    /** Holds one of the codes of the candidate page (review RH-009). */
+    public boolean isDetailReader() {
+        return hasAny(DETAIL_READERS);
+    }
+
+    /** GET /candidates/{id}: a code of the page (RH-009), or a panel member (reduced record). */
     public void requireCandidateRead(Long candidateId) {
-        if (hasFullRecordAccess() || isInterviewerOf(candidateId)) return;
+        if (isDetailReader() || isInterviewerOf(candidateId)) return;
         throw new AccessDeniedException("Accès refusé à ce candidat");
     }
 
-    /** GET /candidates/{id}/cv: the pre-V132 codes, or a panel member. */
+    /** GET /candidates/{id}/cv: the codes of the page (RH-009, was VIEW_CANDIDATES | HR_ONBOARDING), or a panel member. */
     public void requireCvRead(Long candidateId) {
-        if (has(PermissionCatalog.VIEW_CANDIDATES) || has(PermissionCatalog.HR_ONBOARDING)
-                || isInterviewerOf(candidateId)) return;
+        if (isDetailReader() || isInterviewerOf(candidateId)) return;
         throw new AccessDeniedException("Accès refusé au CV de ce candidat");
     }
 }

@@ -103,14 +103,17 @@ public class CandidateController {
         return candidateService.updateCandidate(id, request, actorId(auth));
     }
 
+    // « Valider la candidature » / « Mettre fin » — review RH-009: ACCEPT_REJECT_CANDIDATE, the
+    // code every screen shows the buttons with (was HR_ONBOARDING: 403 for the code holder,
+    // hidden buttons for HR_ONBOARDING). V146 grants it to the HR_ONBOARDING roles.
     @PostMapping("/{id}/accept")
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    @PreAuthorize("hasPermission(null, 'ACCEPT_REJECT_CANDIDATE')")
     public CandidateResponse accept(@PathVariable Long id, Authentication auth) {
         return candidateService.acceptCandidate(id, actorId(auth));
     }
 
     @PostMapping("/{id}/reject")
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    @PreAuthorize("hasPermission(null, 'ACCEPT_REJECT_CANDIDATE')")
     public CandidateResponse reject(@PathVariable Long id,
                                     @Valid @RequestBody RejectCandidateRequest request,
                                     Authentication auth) {
@@ -263,14 +266,21 @@ public class CandidateController {
      * drawer of /rh/candidates/list.
      */
     /** « Activité » panel of the candidate page — same sources, in the shared feed shape. */
+    // Review RH-009 adds the other codes of the candidate page (it shows both: step rail +
+    // « Activité »). HR_UPDATE_PROFILE / ADMIN_ROLES kept: other screens read them too.
     @GetMapping("/{id}/activite")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
+    @PreAuthorize(CANDIDATE_TRAIL_READERS)
     public List<com.daf360.rh.history.ProfileHistoryService.Entry> getActivity(@PathVariable Long id) {
         return candidateActivityService.getActivity(id);
     }
 
+    private static final String CANDIDATE_TRAIL_READERS =
+            "hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','RH_HIRE_CANDIDATE',"
+            + "'ACCEPT_REJECT_CANDIDATE','RH_MANAGE_INTERVIEWS','RH_VALIDATE_INTERVIEW','RH_VIEW_INTERVIEW_REPORTS',"
+            + "'HR_UPDATE_PROFILE','ADMIN_ROLES')";
+
     @GetMapping("/{id}/history")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
+    @PreAuthorize(CANDIDATE_TRAIL_READERS)
     public ResponseEntity<List<CandidateHistoryItem>> getHistory(@PathVariable Long id) {
         return ResponseEntity.ok(candidateHistoryService.history(id));
     }
