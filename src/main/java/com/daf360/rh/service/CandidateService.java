@@ -719,8 +719,20 @@ public class CandidateService {
      */
     @Transactional(readOnly = true)
     public CandidateResponse getCandidateForViewer(Long id) {
+        Candidate candidate = findOrThrow(id);
+        // Review RH-008: « Reprendre une candidature archivée » of the creation wizard copies
+        // the whole archived record (salary claim and CV included). A creator holding only
+        // CREATE_CANDIDATE may read an ARCHIVED candidature of their entities — nothing else.
+        if (!interviewAccess.hasFullRecordAccess()
+                && interviewAccess.has(com.daf360.rh.common.PermissionCatalog.CREATE_CANDIDATE)
+                && candidate.getStatus() == CandidateStatus.ARCHIVED
+                && inPaysScope(candidate.getPaysId())) {
+            CandidateResponse copy = toFullResponse(candidate);
+            copy.setItProvisioning(null);
+            return copy;
+        }
         interviewAccess.requireCandidateRead(id);
-        CandidateResponse response = toFullResponse(findOrThrow(id));
+        CandidateResponse response = toFullResponse(candidate);
         if (!interviewAccess.hasFullRecordAccess()) {
             response.setSalaireNetRh(null);
             response.setSalaireNetCandidat(null);
@@ -729,6 +741,12 @@ public class CandidateService {
             response.setInterviewerView(true);
         }
         return response;
+    }
+
+    /** The candidature's entity is one of the caller's (or the caller sees every entity). */
+    private boolean inPaysScope(Long paysId) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered() || (paysId != null && scope.paysIds().contains(paysId));
     }
 
     @Transactional(readOnly = true)

@@ -98,7 +98,9 @@ public class RecruitmentDemandController {
     }
 
     @GetMapping("/{id}")
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND')")
+    // Review RH-008 adds CREATE_CANDIDATE: the creation wizard reads the picked demand to
+    // pre-fill the post (it used to fill nothing, silently, for a creator without the read code).
+    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'CREATE_CANDIDATE')")
     public RecruitmentDemandResponse getById(@PathVariable Long id) {
         return service.getById(id);
     }
