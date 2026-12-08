@@ -249,7 +249,9 @@ public class CandidateController {
      * included); without them, the last 12 months. Status and search are filtered by the screen.
      */
     @GetMapping("/history")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','EDIT_CANDIDATE','CREATE_CANDIDATE','ADMIN_ROLES')")
+    // Review RH-005: the codes of the « Candidats » page (RH-004) — RH_HIRE_CANDIDATE opens
+    // the page so it reads the tab; EDIT_CANDIDATE / ADMIN_ROLES no longer reach it.
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public List<CandidateHistoryItem> getGlobalHistory(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
