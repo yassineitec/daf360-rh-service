@@ -70,6 +70,9 @@ public class CandidateController {
 
     /** KPI tiles for the /candidates dashboard (total + growth, avg delay, urgent positions). */
     @GetMapping("/stats/dashboard")
+    // Review RH-010: the KPI row of Pipeline RH — the Candidat column's codes. It had no check
+    // (any logged-in user got the counts).
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public CandidateDashboardStats dashboardStats(
             @RequestParam(required = false) java.util.List<Long> paysId) {
         return candidateService.getDashboardStats(paysId);

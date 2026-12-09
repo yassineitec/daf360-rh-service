@@ -27,11 +27,11 @@ public class PipelineController {
      * Who may read the board, its list, KPIs, activity and objectives — review RH-004. They
      * had no check at all: any logged-in user got every candidature with its salaries.
      * = the codes of the « Candidats » page (VIEW_CANDIDATES, CREATE_CANDIDATE,
-     * RH_HIRE_CANDIDATE, HR_ONBOARDING) + EDIT_CANDIDATE, which « Pipeline RH »
-     * (/rh/recrutement, review RH-010 to come) still opens with and reads the same endpoints.
+     * RH_HIRE_CANDIDATE, HR_ONBOARDING). Review RH-010 removed EDIT_CANDIDATE, kept until then
+     * for « Pipeline RH », whose Candidat column now uses these same codes.
      */
     static final String BOARD_READERS =
-            "hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING','EDIT_CANDIDATE')";
+            "hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')";
 
     /**
      * GET /api/hr/pipeline/stats
