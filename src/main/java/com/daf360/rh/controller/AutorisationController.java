@@ -217,13 +217,35 @@ public class AutorisationController {
                         d.getMotifAnnulation(), d.getCreatedByNom())).toList());
     }
 
-    /** KPI counts for whichever queue is open. */
+    /**
+     * KPI counts for whichever queue is open.
+     *
+     * Each scope asks for the codes of its list (review RH-039): the endpoint was open to any
+     * signed-in user, and scope=global handed out the totals of the whole country perimeter.
+     *   manager → GET_LEAVES | RESPONSE_LEAVE   (as /queue)
+     *   global  → GET_GLOBAL_LEAVES              (as /global)
+     *   mine    → ADD_LEAVE | GET_LEAVES          (as /mine)
+     * Any other value is refused.
+     */
     @GetMapping("/counts")
     @PreAuthorize("isAuthenticated()")
     public Map<String, Long> counts(@RequestParam(defaultValue = "mine") String scope,
                                     @RequestParam(required = false) List<Long> paysId,
                                     Authentication auth) {
+        boolean allowed = switch (scope) {
+            case "manager" -> has(auth, "GET_LEAVES") || has(auth, "RESPONSE_LEAVE");
+            case "global"  -> has(auth, "GET_GLOBAL_LEAVES");
+            case "mine"    -> has(auth, "ADD_LEAVE") || has(auth, "GET_LEAVES");
+            default        -> false;
+        };
+        if (!allowed) {
+            throw new AccessDeniedException("Compteurs non autorisés pour ce périmètre.");
+        }
         return service.counts(actorId(auth), scope, paysId);
+    }
+
+    private static boolean has(Authentication auth, String code) {
+        return auth != null && auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     // ═══ Administration — the per-entity rules ═══════════════════════════════

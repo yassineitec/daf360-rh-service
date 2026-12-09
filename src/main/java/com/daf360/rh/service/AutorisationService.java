@@ -61,6 +61,8 @@ public class AutorisationService {
     private final TenantService tenantService;
     private final JdbcTemplate jdbcTemplate;
     private final NotificationRoutingService routing;
+    /** Country perimeter of the SETTLE_LEAVES / DELETE_LEAVE overrides (review RH-039 / RH-042). */
+    private final LeaveAccessGuard access;
 
     /** The per-entity rules, as V114 stores them on dbo.pays. Null = no limit. */
     public record Rules(Integer dailyCapMinutes, Integer monthlyCapMinutes, Integer maxPerDay,
@@ -76,6 +78,9 @@ public class AutorisationService {
     /** HR filing on somebody's behalf — already approved, like a congé régularisation. */
     @Transactional
     public Autorisation settle(AutorisationCreate dto, Long collaborateurId, Long actorId) {
+        // An employee of the caller's countries only (review RH-039, same rule as the congé
+        // régularisation of RH-033).
+        access.requireEmployeeInScope(collaborateurId);
         return createFor(dto, collaborateurId, actorId, true);
     }
 
@@ -135,6 +140,11 @@ public class AutorisationService {
             throw new AppException(ErrorCode.FORBIDDEN,
                     "Cette demande appartient à un autre collaborateur.");
         }
+        // The SETTLE_LEAVES override (decided request, or somebody else's) acts inside the
+        // caller's countries only (review RH-039).
+        if (canSettle && (!existing.isPending() || (!isOwner && !isApprover))) {
+            access.requireInScope(access.paysOf(existing.getPaysId(), existing.getCollaborateurId()));
+        }
 
         int minutes = durationOf(dto);
         // Excluding this row from its own quota check — without it an edit always collides
@@ -164,8 +174,12 @@ public class AutorisationService {
         if (!a.isPending()) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS, "Cette demande a déjà été traitée.");
         }
-        if (!canSettle && !approvers.canDecide(actorId, a.getResponsableId(), a.getResponsableAdjointId())) {
-            throw new AppException(ErrorCode.FORBIDDEN, "Vous n'êtes pas responsable de cette demande.");
+        if (!approvers.canDecide(actorId, a.getResponsableId(), a.getResponsableAdjointId())) {
+            if (!canSettle) {
+                throw new AppException(ErrorCode.FORBIDDEN, "Vous n'êtes pas responsable de cette demande.");
+            }
+            // The SETTLE_LEAVES override acts inside the caller's countries only (review RH-039).
+            access.requireInScope(access.paysOf(a.getPaysId(), a.getCollaborateurId()));
         }
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
