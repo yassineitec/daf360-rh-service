@@ -305,6 +305,19 @@ public class EmployeeRequestService {
                         Sort.by(Sort.Direction.DESC, "createdAt"));
     }
 
+    /**
+     * Review RH-019: reading one request (GET /{id}, /historique, /document) — the requester
+     * themself, or HR_UPDATE_PROFILE when the request is in the caller's entities. Was open to
+     * any signed-in user (reason, attachment, name, generated documents by the request's number).
+     */
+    @Transactional(readOnly = true)
+    public void requireReadable(Long requestId, Authentication auth) {
+        EmployeeRequest r = findRequestOrThrow(requestId);
+        if (isRequester(r, auth)) return;
+        if (hasAuthority(auth, HR_DESK) && inScope(paysOf(r))) return;
+        throw new AccessDeniedException("Demande hors de votre périmètre");
+    }
+
     @Transactional(readOnly = true)
     public RequestResponseDto getById(Long id) {
         EmployeeRequest r = findRequestOrThrow(id);

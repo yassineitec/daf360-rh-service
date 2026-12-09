@@ -70,14 +70,17 @@ public class EmployeeRequestController {
      */
     @GetMapping("/{id}")
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<RequestResponseDto> get(@PathVariable Long id) {
+    public ResponseEntity<RequestResponseDto> get(@PathVariable Long id, Authentication auth) {
+        requestService.requireReadable(id, auth);   // review RH-019: requester or HR desk of its entity
         return ResponseEntity.ok(requestService.getById(id));
     }
 
     /** « Activité » panel of the request page — same reader rule as the request itself. */
     @GetMapping("/{id}/historique")
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry>> activity(@PathVariable Long id) {
+    public ResponseEntity<java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry>> activity(
+            @PathVariable Long id, Authentication auth) {
+        requestService.requireReadable(id, auth);   // review RH-019
         return ResponseEntity.ok(requestActivityService.getActivity(id));
     }
 
@@ -117,7 +120,8 @@ public class EmployeeRequestController {
      */
     @GetMapping("/{id}/document")
     @PreAuthorize("isAuthenticated()")
-    public ResponseEntity<List<GeneratedDocumentResponseDto>> getDocuments(@PathVariable Long id) {
+    public ResponseEntity<List<GeneratedDocumentResponseDto>> getDocuments(@PathVariable Long id, Authentication auth) {
+        requestService.requireReadable(id, auth);   // review RH-019 (the shell's « Mes documents » reads its own)
         return ResponseEntity.ok(docService.listForRequest(id));
     }
 }
