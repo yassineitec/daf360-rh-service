@@ -28,12 +28,14 @@ public class EmployeeDocumentController {
 
     /**
      * Uploading a piece. Review RH-002 put the dossier button on RH_VIEW_EMPLOYEE_DOCUMENTS |
-     * HR_ADMIN_ROLES; HR_CREATE_PROFILE (onboarding, RH-015) and HR_UPDATE_PROFILE (the
-     * offboarding resignation letter, RH-024) still upload through this endpoint from their
-     * own screens and keep it until those pages are reviewed.
+     * HR_ADMIN_ROLES; HR_CREATE_PROFILE and HR_UPDATE_PROFILE (the offboarding resignation
+     * letter, RH-024) still upload through this endpoint from their own screens and keep it
+     * until those pages are reviewed. Review RH-015: HR_ONBOARDING files the RIB chosen in the
+     * wizard right after /complete — type RIB, onboarded profile of its own entities only.
      */
     private static final String UPLOAD_AUTH =
-            "hasAnyAuthority('RH_VIEW_EMPLOYEE_DOCUMENTS', 'HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')";
+            "hasAnyAuthority('RH_VIEW_EMPLOYEE_DOCUMENTS', 'HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')"
+            + " or ('RIB'.equals(#documentType) and @profileAccess.canUploadOnboardingFile(#profileId, authentication))";
 
     /** Correcting, withdrawing, restoring a piece, and the corbeille (review RH-002). */
     private static final String WRITE_AUTH =
