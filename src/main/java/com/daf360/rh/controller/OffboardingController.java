@@ -30,11 +30,17 @@ import java.util.Map;
  *                                     the required permission is not knowable until the
  *                                     row is loaded, so @PreAuthorize cannot express it
  *                                     (see OffboardingStagePermissions).
- * V58 grants RH_VIEW_CONTRACTS to the stage-owner roles so they clear this read gate.
+ * Permissions review RH-022: the read gate is the six departure codes — exactly the codes
+ * the departure file's elements use (frontend OFFBOARDING_ACCESS.PAGE). RH_VIEW_CONTRACTS /
+ * RH_MANAGE_LIFECYCLE are contract codes and no longer open offboarding; V58 gave every
+ * stage-owner role its stage code, so they keep their access through it.
  */
 @PreAuthorize("hasPermission(null, 'RH_MANAGE_OFFBOARDING') "
-            + "or hasPermission(null, 'RH_VIEW_CONTRACTS') "
-            + "or hasPermission(null, 'RH_MANAGE_LIFECYCLE')")
+            + "or hasPermission(null, 'RH_VALIDATE_OFFBOARDING') "
+            + "or hasPermission(null, 'RH_CONDUCT_EXIT_INTERVIEW') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_HANDOVER') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_IT') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_PAYROLL')")
 public class OffboardingController {
 
     private final OffboardingWorkflowService offboardingService;
