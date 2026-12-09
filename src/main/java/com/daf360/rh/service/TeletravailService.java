@@ -293,6 +293,7 @@ public class TeletravailService {
     @Transactional
     public Teletravail archive(Long id, Long actorId) {
         Teletravail t = require(id);
+        requireInScope(t);   // review RH-046: by number it archived any country's request
         if (t.getEtatDemande() == DemandeEtat.ARCHIVE) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS, "Cette demande est déjà archivée.");
         }

@@ -113,7 +113,7 @@ public class RequestHistoryService {
         Subject s = new Subject(t.getId(), t.getCollaborateurId(), t.getResponsableId(), t.getResponsableAdjointId(),
                 t.getCreatedBy(), t.getDecidedBy(), t.getEtatDemande(), t.getDateValidation(),
                 t.getMotifRefus(), t.getMotifAnnulation(), t.getCreatedAt(), t.getUpdatedAt());
-        assertMayReadTeletravail(s, auth);
+        assertMayReadTeletravail(s, t.getPaysId(), auth);
         return finish(read(RequestHistoryRecorder.TELETRAVAIL, s));
     }
 
@@ -136,11 +136,15 @@ public class RequestHistoryService {
      * circuits keep {@link #assertMayRead}. Same readers, plus the HIERARCHY manager: a
      * GET_EMPLOYEES_LEAVES holder reads the history of a subordinate's request, the one he
      * sees in « Mon équipe » (same rule as GET /api/hr/teletravail/team).
+     * The wide codes read only inside the caller's entities (RH-046, country scope by id), and
+     * the isAdmin() shortcut is gone: access comes from the codes.
      */
-    private void assertMayReadTeletravail(Subject s, Authentication auth) {
+    private void assertMayReadTeletravail(Subject s, Long paysId, Authentication auth) {
         if (auth == null) throw new AppException(ErrorCode.FORBIDDEN);
-        if (tenantService.isAdmin()) return;
-        if (auth.getAuthorities().stream().anyMatch(a -> WIDE_AUTHORITIES.contains(a.getAuthority()))) return;
+        if (auth.getAuthorities().stream().anyMatch(a -> WIDE_AUTHORITIES.contains(a.getAuthority()))
+                && inPaysScope(paysId)) {
+            return;
+        }
         Long me = parseUser(auth.getName());
         if (me != null && (me.equals(s.collaborateurId()) || me.equals(s.responsableId())
                 || me.equals(s.adjointId()) || me.equals(s.createdBy()) || me.equals(s.decidedBy()))) {
@@ -151,6 +155,11 @@ public class RequestHistoryService {
             return;
         }
         throw new AppException(ErrorCode.FORBIDDEN, "Vous n'avez pas accès à l'historique de cette demande.");
+    }
+
+    private boolean inPaysScope(Long paysId) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered() || (paysId != null && scope.paysIds().contains(paysId));
     }
 
     private static boolean hasAuthority(Authentication auth, String code) {

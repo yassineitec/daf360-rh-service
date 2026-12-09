@@ -220,6 +220,7 @@ public class TeletravailController {
         switch (scope) {
             case "manager" -> requireAuthority(auth, "RESPONSE_LEAVE");      // RH-043, as GET /queue
             case "team"    -> requireAuthority(auth, "GET_EMPLOYEES_LEAVES"); // RH-045, as GET /team
+            case "global"  -> requireAuthority(auth, "GET_GLOBAL_LEAVES");    // RH-046, as GET /global
             default -> { }
         }
         return service.counts(actorId(auth), scope, paysId);
