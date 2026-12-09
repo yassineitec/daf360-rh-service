@@ -31,7 +31,9 @@ public class RecruitmentDemandController {
     }
 
     @GetMapping
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND')")
+    // Review RH-017: the « Demande de recrutement » tab of /rh/requests lists the EN_ATTENTE
+    // demands for an approver — RH_APPROVE_RECRUITMENT_DEMAND alone used to get a 403 here.
+    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'RH_APPROVE_RECRUITMENT_DEMAND')")
     public Page<RecruitmentDemandSummary> listByPays(
             // Un ou plusieurs pays (drapeaux de la navbar) : paysId=179,64 ; absent = tout le
             // périmètre du rôle. Était obligatoire et unique.

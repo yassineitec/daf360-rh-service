@@ -112,7 +112,7 @@ public class RecruitmentDemandService {
     }
 
     public RecruitmentDemandResponse review(Long id, ReviewRecruitmentDemandRequest request, Long actorUserId) {
-        RecruitmentDemand demand = findOrThrow(id);
+        RecruitmentDemand demand = findInScope(id);   // review RH-017
 
         if (demand.getStatut() != RecruitmentDemandStatus.EN_ATTENTE) {
             throw new AppException(ErrorCode.RECRUITMENT_DEMAND_ALREADY_REVIEWED);
@@ -457,6 +457,21 @@ public class RecruitmentDemandService {
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-017 / RH-021: a demand acted on by its id must belong to one of the caller's
+     * entities — the list was scoped, the demand itself was not (another entity's demand could
+     * be approved, closed or reopened through its number).
+     */
+    private RecruitmentDemand findInScope(Long id) {
+        RecruitmentDemand demand = findOrThrow(id);
+        var scope = tenantService.getPaysScope();
+        if (!scope.unfiltered()
+                && (demand.getPaysId() == null || !scope.paysIds().contains(demand.getPaysId()))) {
+            throw new org.springframework.security.access.AccessDeniedException("Demande hors de votre périmètre");
+        }
+        return demand;
+    }
 
     private RecruitmentDemand findOrThrow(Long id) {
         return demandRepo.findById(id)

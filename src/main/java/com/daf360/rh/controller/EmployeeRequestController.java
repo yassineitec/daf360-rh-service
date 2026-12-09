@@ -44,15 +44,19 @@ public class EmployeeRequestController {
      * GET /api/hr/requests?profileId=&status=&typeId=&paysId=&page=0&size=20
      */
     @GetMapping
-    @PreAuthorize("isAuthenticated()")
+    // Review RH-017: the RH desk (no profileId) = HR_UPDATE_PROFILE; one employee's requests =
+    // that employee, or HR_UPDATE_PROFILE in its entities (checked in the service).
+    @PreAuthorize("#profileId != null or hasAuthority('HR_UPDATE_PROFILE')")
     public ResponseEntity<PageResponse<RequestResponseDto>> list(
             @RequestParam(required = false) Long          profileId,
             @RequestParam(required = false) RequestStatus status,
             @RequestParam(required = false) Long          typeId,
             // Un ou plusieurs pays (drapeaux de la navbar) : paysId=179,64.
             @RequestParam(required = false) List<Long>    paysId,
-            @PageableDefault(size = 20) Pageable          pageable) {
+            @PageableDefault(size = 20) Pageable          pageable,
+            Authentication auth) {
 
+        if (profileId != null) requestService.requireCanListFor(profileId, auth);
         RequestFilterDto filter = new RequestFilterDto();
         filter.setProfileId(profileId);
         filter.setStatus(status);
@@ -83,7 +87,9 @@ public class EmployeeRequestController {
      * Required: HR_MANAGER, ADMIN, or FINANCE_OFFICER
      */
     @PostMapping("/{id}/process")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ADMIN_ROLES')")
+    // Review RH-017: HR_ADMIN_ROLES no longer processes (no admin shortcut); the service adds the
+    // country check and four-eyes (never one's own request).
+    @PreAuthorize("hasAuthority('HR_UPDATE_PROFILE')")
     public ResponseEntity<RequestResponseDto> process(
             @PathVariable Long id,
             @Valid @RequestBody RequestProcessDto dto,
@@ -92,16 +98,17 @@ public class EmployeeRequestController {
     }
 
     /**
-     * POST /api/hr/requests/{id}/cancel?profileId=
-     * Employee cancels their own SUBMITTED request.
+     * POST /api/hr/requests/{id}/cancel
+     * Employee cancels their own SUBMITTED request. Review RH-017: the owner is the caller (token);
+     * the old ?profileId= is still accepted and ignored, so existing clients keep working.
      */
     @PostMapping("/{id}/cancel")
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<RequestResponseDto> cancel(
             @PathVariable Long id,
-            @RequestParam Long profileId,
+            @RequestParam(required = false) Long profileId,
             Authentication auth) {
-        return ResponseEntity.ok(requestService.cancelRequest(id, profileId, auth));
+        return ResponseEntity.ok(requestService.cancelRequest(id, auth));
     }
 
     /**
