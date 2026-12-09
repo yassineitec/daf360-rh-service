@@ -454,7 +454,8 @@ public class LeaveRequestController {
     @PreAuthorize("hasAuthority('SETTLE_LEAVES')")
     public LeaveHeadersDto headersOf(@PathVariable Long collaborateurId,
                                      @RequestParam(defaultValue = "fr") String lang) {
-        return service.headers(collaborateurId, lang);
+        // Balances and approvers of an employee of the caller's countries only (review RH-033).
+        return service.headersForSettle(collaborateurId, lang);
     }
 
     /**

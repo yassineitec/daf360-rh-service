@@ -120,6 +120,13 @@ public class LeaveRequestService {
                 halfDays.todayDayStart(userId));
     }
 
+    /** /headers/{collaborateurId} of the régularisation form — 403 outside the caller's countries (RH-033). */
+    @Transactional(readOnly = true)
+    public LeaveHeadersDto headersForSettle(Long collaborateurId, String lang) {
+        access.requireEmployeeInScope(collaborateurId);
+        return headers(collaborateurId, lang);
+    }
+
     @Transactional(readOnly = true)
     public List<LeaveBlockingRangeDto> blockingRanges(Long userId) {
         return repository.findBlockingRanges(userId, LocalDate.now().minusYears(1)).stream()
@@ -145,6 +152,9 @@ public class LeaveRequestService {
      */
     @Transactional
     public LeaveRequest createForEmployee(LeaveRequestCreate dto, Long collaborateurId, Long actorId) {
+        // Only for an employee of the caller's countries (review RH-033): the picker offered
+        // only those, but the id in the URL reached any entity.
+        access.requireEmployeeInScope(collaborateurId);
         return createFor(dto, collaborateurId, actorId, true);
     }
 
@@ -269,6 +279,11 @@ public class LeaveRequestService {
         if (!canSettle && !isOwner && !isApprover) {
             throw new AppException(ErrorCode.FORBIDDEN,
                     "Cette demande appartient à un autre collaborateur.");
+        }
+        // When it is the SETTLE_LEAVES override that lets the edit through (a decided request,
+        // or somebody else's), it acts inside the caller's countries only (review RH-033).
+        if (canSettle && (!existing.isPending() || (!isOwner && !isApprover))) {
+            access.requireInScope(access.paysOf(existing.getPaysId(), existing.getCollaborateurId()));
         }
 
         LocalDate from = dto.getDateDebut();
@@ -1006,6 +1021,17 @@ public class LeaveRequestService {
     public LeaveRequest attachJustification(Long requestId, MultipartFile file,
                                             Authentication auth) throws java.io.IOException {
         LeaveRequest request = require(requestId);
+        // The owner of the request, or SETTLE_LEAVES inside the caller's countries (review
+        // RH-033): the controller comment said ownership was checked here, and it was not —
+        // any ADD_LEAVE holder could attach a file to somebody else's request.
+        String principal = auth == null || auth.getPrincipal() == null ? null : auth.getPrincipal().toString();
+        if (!request.getCollaborateurId().toString().equals(principal)) {
+            if (!access.has("SETTLE_LEAVES")) {
+                throw new org.springframework.security.access.AccessDeniedException(
+                        "Cette demande appartient à un autre collaborateur.");
+            }
+            access.requireInScope(access.paysOf(request.getPaysId(), request.getCollaborateurId()));
+        }
         if (file == null || file.isEmpty()) {
             throw new AppException(ErrorCode.INVALID_TRANSITION, "Aucun fichier reçu.");
         }
