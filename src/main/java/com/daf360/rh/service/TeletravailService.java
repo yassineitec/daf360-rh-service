@@ -586,6 +586,11 @@ public class TeletravailService {
     public Map<String, Long> counts(Long userId, String scopeKind, List<Long> paysIds) {
         List<Object[]> rows = switch (scopeKind) {
             case "manager" -> repository.countByStateForManager(userId);
+            // Review RH-045: the team screen counted the caller's own requests ("mine").
+            case "team"    -> {
+                List<Long> ids = approvers.subordinateUserIds(userId);
+                yield ids.isEmpty() ? List.<Object[]>of() : repository.countByStateForEmployees(ids);
+            }
             case "global"  -> {
                 int[] all = new int[1];
                 List<Long> ids = globalScope(paysIds, all);

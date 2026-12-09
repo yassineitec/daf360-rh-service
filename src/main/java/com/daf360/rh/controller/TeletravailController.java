@@ -219,6 +219,7 @@ public class TeletravailController {
     public Map<String, Long> counts(@RequestParam(defaultValue = "mine") String scope, @RequestParam(required = false) List<Long> paysId, Authentication auth) {
         switch (scope) {
             case "manager" -> requireAuthority(auth, "RESPONSE_LEAVE");      // RH-043, as GET /queue
+            case "team"    -> requireAuthority(auth, "GET_EMPLOYEES_LEAVES"); // RH-045, as GET /team
             default -> { }
         }
         return service.counts(actorId(auth), scope, paysId);

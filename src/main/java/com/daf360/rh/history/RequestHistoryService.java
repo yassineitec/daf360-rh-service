@@ -70,6 +70,7 @@ public class RequestHistoryService {
     private final AutorisationRepository             autorisations;
     private final TeletravailRepository              teletravails;
     private final LeaveModificationRequestRepository modifications;
+    private final com.daf360.rh.service.LeaveApproverService approvers;
 
     public record Change(String field, String before, String after) {}
 
@@ -112,7 +113,7 @@ public class RequestHistoryService {
         Subject s = new Subject(t.getId(), t.getCollaborateurId(), t.getResponsableId(), t.getResponsableAdjointId(),
                 t.getCreatedBy(), t.getDecidedBy(), t.getEtatDemande(), t.getDateValidation(),
                 t.getMotifRefus(), t.getMotifAnnulation(), t.getCreatedAt(), t.getUpdatedAt());
-        assertMayRead(s, auth);
+        assertMayReadTeletravail(s, auth);
         return finish(read(RequestHistoryRecorder.TELETRAVAIL, s));
     }
 
@@ -128,6 +129,32 @@ public class RequestHistoryService {
             return;
         }
         throw new AppException(ErrorCode.FORBIDDEN, "Vous n'avez pas accès à l'historique de cette demande.");
+    }
+
+    /**
+     * Télétravail only (permissions review RH-045 / RH-046) — the congé and autorisation
+     * circuits keep {@link #assertMayRead}. Same readers, plus the HIERARCHY manager: a
+     * GET_EMPLOYEES_LEAVES holder reads the history of a subordinate's request, the one he
+     * sees in « Mon équipe » (same rule as GET /api/hr/teletravail/team).
+     */
+    private void assertMayReadTeletravail(Subject s, Authentication auth) {
+        if (auth == null) throw new AppException(ErrorCode.FORBIDDEN);
+        if (tenantService.isAdmin()) return;
+        if (auth.getAuthorities().stream().anyMatch(a -> WIDE_AUTHORITIES.contains(a.getAuthority()))) return;
+        Long me = parseUser(auth.getName());
+        if (me != null && (me.equals(s.collaborateurId()) || me.equals(s.responsableId())
+                || me.equals(s.adjointId()) || me.equals(s.createdBy()) || me.equals(s.decidedBy()))) {
+            return;
+        }
+        if (me != null && hasAuthority(auth, "GET_EMPLOYEES_LEAVES")
+                && approvers.subordinateUserIds(me).contains(s.collaborateurId())) {
+            return;
+        }
+        throw new AppException(ErrorCode.FORBIDDEN, "Vous n'avez pas accès à l'historique de cette demande.");
+    }
+
+    private static boolean hasAuthority(Authentication auth, String code) {
+        return auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     // ── Steps from the log, then rebuilt from the request when missing ──────
