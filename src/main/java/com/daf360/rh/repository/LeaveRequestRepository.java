@@ -70,6 +70,18 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
                           @Param("to") LocalDate to,
                           @Param("excludeId") Long excludeId);
 
+    /**
+     * Whether {@code managerId} is named responsable or adjoint on at least one of this
+     * employee's congés — what lets an approver read the balances an approval moves (review
+     * RH-032: GET /leave/balances/{id} read anybody's for any RESPONSE_LEAVE holder).
+     */
+    @Query("""
+            SELECT CASE WHEN COUNT(l) > 0 THEN true ELSE false END FROM LeaveRequest l
+            WHERE l.collaborateurId = :employeeId
+              AND (l.responsableId = :managerId OR l.responsableAdjointId = :managerId)
+            """)
+    boolean isApproverOf(@Param("employeeId") Long employeeId, @Param("managerId") Long managerId);
+
     // ── The manager's queue ──────────────────────────────────────────────────
 
     /**
