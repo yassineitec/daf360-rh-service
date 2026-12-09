@@ -88,7 +88,10 @@ public class MissionController {
         return service.saveExpenses(id, request, actorId(auth));
     }
 
-    /** RH corrects the plan to what the agency could actually book. Traced. */
+    /**
+     * RH corrects the plan to what the agency could actually book. Traced. No screen calls it
+     * today; kept on purpose (review RH-029) with the billeterie rules: country scope + four eyes.
+     */
     @PutMapping("/{id}")
     @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
     public MissionDto adjust(@PathVariable Long id,
