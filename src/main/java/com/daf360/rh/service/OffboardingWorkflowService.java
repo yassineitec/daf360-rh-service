@@ -156,6 +156,8 @@ public class OffboardingWorkflowService {
     private final JdbcTemplate                         jdbc;
     private final ObjectMapper                         objectMapper;
     private final com.daf360.rh.security.TenantService tenantService;
+    /** Review RH-024: the file's own uploads (justification, PV) land in the employee's documents. */
+    private final EmployeeDocumentService               employeeDocumentService;
 
     // ── 1. Start offboarding ──────────────────────────────────────────────────
 
@@ -313,9 +315,9 @@ public class OffboardingWorkflowService {
     public OffboardingTaskDto completeTask(Long taskId, CompleteTaskRequestDto request,
                                            Long completedBy) {
         OffboardingTask task = findTaskOrThrow(taskId);
-        assertMayActOnTask(task);
+        OffboardingWorkflowInstance instance = findTaskInstanceOrThrow(task);
+        assertMayActOnTask(task, instance, completedBy);
 
-        OffboardingWorkflowInstance instance = task.getWorkflowInstance();
         // A validated or cancelled file is history. The UI blocked this; the API did not,
         // so tasks on a closed dossier could still be completed by hand.
         if (instance != null && !ACTIVE_STATUSES.contains(instance.getStatus())) {
@@ -1294,6 +1296,57 @@ public class OffboardingWorkflowService {
         return readStoredFile(path, kind + "-" + instanceId);
     }
 
+    /**
+     * Uploads the file's own piece — the declaration's justification (stage 1) or the signed PV
+     * de passation (stage 3) — into the employee's document set and points the file at it.
+     *
+     * Permissions review RH-024: both used to go through `POST /api/hr/profiles/{id}/documents`,
+     * guarded by profile-editing codes the stage owners do not hold (403 for an offboarding
+     * manager, the handover manager or a RH_OFFBOARDING_STAGE_HANDOVER holder), and the PV was
+     * filed as a resignation letter. The rule is now the stage's own: justification =
+     * RH_MANAGE_OFFBOARDING (controller), PV = `assertMayManageHandover`. Country and open file
+     * are checked like every other stage action.
+     */
+    public OffboardingWorkflowInstanceDto attachInstanceDocument(
+            Long instanceId, String kind, org.springframework.web.multipart.MultipartFile file,
+            Authentication auth) {
+        OffboardingWorkflowInstance instance = findInstanceOrThrow(instanceId);
+        assertActive(instance);
+        Long actorId = currentUserId();
+        boolean minutes = "minutes".equals(kind);
+        if (minutes) assertMayManageHandover(instance, actorId);
+        if (file == null || file.isEmpty()) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Aucun fichier reçu.");
+        }
+
+        com.daf360.rh.dto.document.DocumentUploadResponseDto stored;
+        try {
+            stored = employeeDocumentService.upload(instance.getEmployeeProfileId(), file,
+                minutes ? "OTHER" : "RESIGNATION", null,
+                (minutes ? "PV de passation" : "Justificatif de départ") + " — dossier de départ #" + instanceId,
+                auth);
+        } catch (java.io.IOException ex) {
+            throw new AppException(ErrorCode.DOCUMENT_GENERATION_FAILED,
+                "Impossible d'enregistrer le document: " + ex.getMessage());
+        }
+
+        if (minutes) {
+            instance.setHandoverMinutesUrl(stored.getFileUrl());
+            instance.setHandoverMinutesName(stored.getFileName());
+        } else {
+            instance.setJustificationDocumentUrl(stored.getFileUrl());
+            instance.setJustificationDocumentName(stored.getFileName());
+        }
+        instance.setUpdatedAt(OffsetDateTime.now());
+        instanceRepo.save(instance);
+
+        auditService.log(actorId != null ? actorId.toString() : "SYSTEM",
+            minutes ? "OFFBOARDING_PV_UPLOADED" : "OFFBOARDING_JUSTIFICATION_UPLOADED",
+            "OffboardingWorkflowInstance", instanceId, null, "documentId=" + stored.getId());
+
+        return toInstanceDto(instance);
+    }
+
     /** Same, for a checklist line's attached document (PV de passation, Kit RH pieces). */
     @Transactional(readOnly = true)
     public StoredFile readChecklistDocument(Long itemId) {
@@ -1723,9 +1776,9 @@ public class OffboardingWorkflowService {
 
     public OffboardingTaskDto skipTask(Long taskId, String reason, Long skippedBy) {
         OffboardingTask task = findTaskOrThrow(taskId);
-        assertMayActOnTask(task);
+        OffboardingWorkflowInstance owner = findTaskInstanceOrThrow(task);
+        assertMayActOnTask(task, owner, skippedBy);
 
-        OffboardingWorkflowInstance owner = task.getWorkflowInstance();
         if (owner != null && !ACTIVE_STATUSES.contains(owner.getStatus())) {
             throw new AppException(ErrorCode.INVALID_TRANSITION,
                 "Le dossier est " + owner.getStatus() + " — ses tâches ne sont plus modifiables.");
@@ -2040,6 +2093,7 @@ public class OffboardingWorkflowService {
 
     @Transactional(readOnly = true)
     public List<OffboardingTaskDto> listTasks(Long instanceId) {
+        findInstanceOrThrow(instanceId);   // review RH-024: country check
         return taskRepo.findByWorkflowInstanceId(instanceId).stream()
             .map(this::toTaskDto)
             .collect(Collectors.toList());
@@ -2070,6 +2124,10 @@ public class OffboardingWorkflowService {
         OffboardingAssetReturn asset = assetRepo.findById(assetId)
             .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
                 "Retour d'actif introuvable: id=" + assetId));
+        // Review RH-024: like every other stage-4 action — the caller's countries, and a
+        // validated / cancelled file is history (the API accepted a return on a closed file).
+        OffboardingWorkflowInstance parent = findInstanceOrThrow(asset.getWorkflowInstanceId());
+        assertActive(parent);
 
         asset.setActualReturnDate(LocalDate.now());
         asset.setConditionOnReturn(dto.getConditionOnReturn());
@@ -2089,7 +2147,7 @@ public class OffboardingWorkflowService {
          * the wrong laptop is worse than leaving one open. The ledger service swallows its
          * own failures: confirming the return must not depend on the projection.
          */
-        Long leaverProfileId = findInstanceOrThrow(asset.getWorkflowInstanceId()).getEmployeeProfileId();
+        Long leaverProfileId = parent.getEmployeeProfileId();
         assetAssignmentService.closeFromOffboardingReturn(
             leaverProfileId, asset.getId(), asset.getSerialNumber(),
             asset.getActualReturnDate(), asset.getConditionOnReturn(),
@@ -2162,6 +2220,7 @@ public class OffboardingWorkflowService {
 
     @Transactional(readOnly = true)
     public List<OffboardingAssetReturnDto> listAssetReturns(Long instanceId) {
+        findInstanceOrThrow(instanceId);   // review RH-024: country check
         return assetRepo.findByWorkflowInstanceId(instanceId).stream()
             .map(this::toAssetDto)
             .collect(Collectors.toList());
@@ -2171,6 +2230,7 @@ public class OffboardingWorkflowService {
 
     @Transactional(readOnly = true)
     public ExitInterviewDto getExitInterview(Long instanceId) {
+        findInstanceOrThrow(instanceId);   // review RH-024: country check
         return interviewRepo.findByWorkflowInstanceId(instanceId)
             .map(this::toInterviewDto)
             .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
@@ -2180,6 +2240,7 @@ public class OffboardingWorkflowService {
     /** Null when none has been recorded — an absent optional sub-resource, not an error. */
     @Transactional(readOnly = true)
     public ExitInterviewDto findExitInterview(Long instanceId) {
+        findInstanceOrThrow(instanceId);   // review RH-024: country check
         return interviewRepo.findByWorkflowInstanceId(instanceId)
             .map(this::toInterviewDto)
             .orElse(null);
@@ -2251,7 +2312,18 @@ public class OffboardingWorkflowService {
      * `RH_MANAGE_OFFBOARDING` always passes: RH owns the file end to end and has to be
      * able to act for a department that is unavailable.
      */
-    private void assertMayActOnTask(OffboardingTask task) {
+    private void assertMayActOnTask(OffboardingTask task, OffboardingWorkflowInstance instance,
+                                    Long actorId) {
+        /*
+         * Permissions review RH-024: stage 3 belongs to the departing employee's manager since
+         * V65, and the screen offers Compléter / Ignorer to the named handover manager — the
+         * passation task follows the same rule as the rest of the stage (named or hierarchical
+         * manager, RH_OFFBOARDING_STAGE_HANDOVER, RH_MANAGE_OFFBOARDING).
+         */
+        if ("KNOWLEDGE_TRANSFER".equals(task.getTaskCode())) {
+            assertMayManageHandover(instance, actorId);
+            return;
+        }
         String required = OffboardingStagePermissions.forTaskCode(task.getTaskCode());
         if (hasAuthority(required) || hasAuthority(PermissionCatalog.RH_MANAGE_OFFBOARDING)) {
             return;
@@ -2294,18 +2366,19 @@ public class OffboardingWorkflowService {
      * country's file to anyone who guessed an id. Answers NOT_FOUND rather than FORBIDDEN on
      * purpose: whether id 20002 exists in another pays is itself not the caller's business.
      *
-     * `getEffectivePaysId()` is null for users who legitimately see every entity (admins,
-     * roles flagged show-all), and that skips the check — the same convention `list` uses.
+     * Permissions review RH-024: checked against the ROLE's scope (`tenantService.allows`),
+     * the same rule the list applies through `resolvePaysList`. It compared to the token's
+     * single pays before, so a « Liste de pays » role saw a file of its second country on the
+     * board and got « introuvable » when opening it. An unfiltered scope (all countries) passes.
      */
     private OffboardingWorkflowInstance findInstanceOrThrow(Long instanceId) {
         OffboardingWorkflowInstance instance = instanceRepo.findById(instanceId)
             .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
                 "Workflow d'offboarding introuvable: id=" + instanceId));
 
-        Long callerPaysId = tenantService.getEffectivePaysId();
-        if (callerPaysId != null && !callerPaysId.equals(instance.getPaysId())) {
-            log.warn("Cross-pays offboarding access refused: instance {} (pays {}) requested by pays {}",
-                instanceId, instance.getPaysId(), callerPaysId);
+        if (!tenantService.getPaysScope().unfiltered() && !tenantService.allows(instance.getPaysId())) {
+            log.warn("Cross-pays offboarding access refused: instance {} (pays {})",
+                instanceId, instance.getPaysId());
             throw new AppException(ErrorCode.NOT_FOUND,
                 "Workflow d'offboarding introuvable: id=" + instanceId);
         }
@@ -2316,6 +2389,18 @@ public class OffboardingWorkflowService {
         return taskRepo.findById(taskId)
             .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND,
                 "Tâche d'offboarding introuvable: id=" + taskId));
+    }
+
+    /**
+     * The task's file, through the same country check as every by-id path (review RH-024):
+     * complete / skip took the task id alone, so another country's tasks could be ticked.
+     */
+    private OffboardingWorkflowInstance findTaskInstanceOrThrow(OffboardingTask task) {
+        if (task.getWorkflowInstance() == null) {
+            throw new AppException(ErrorCode.NOT_FOUND,
+                "Tâche d'offboarding introuvable: id=" + task.getId());
+        }
+        return findInstanceOrThrow(task.getWorkflowInstance().getId());
     }
 
     /** The contract's nature (CDI, CDD…) — the catalogue key; contract_type_code holds a list id. */

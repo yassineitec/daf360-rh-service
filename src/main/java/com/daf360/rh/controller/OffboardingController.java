@@ -30,11 +30,17 @@ import java.util.Map;
  *                                     the required permission is not knowable until the
  *                                     row is loaded, so @PreAuthorize cannot express it
  *                                     (see OffboardingStagePermissions).
- * V58 grants RH_VIEW_CONTRACTS to the stage-owner roles so they clear this read gate.
+ * Permissions review RH-022: the read gate is the six departure codes — exactly the codes
+ * the departure file's elements use (frontend OFFBOARDING_ACCESS.PAGE). RH_VIEW_CONTRACTS /
+ * RH_MANAGE_LIFECYCLE are contract codes and no longer open offboarding; V58 gave every
+ * stage-owner role its stage code, so they keep their access through it.
  */
 @PreAuthorize("hasPermission(null, 'RH_MANAGE_OFFBOARDING') "
-            + "or hasPermission(null, 'RH_VIEW_CONTRACTS') "
-            + "or hasPermission(null, 'RH_MANAGE_LIFECYCLE')")
+            + "or hasPermission(null, 'RH_VALIDATE_OFFBOARDING') "
+            + "or hasPermission(null, 'RH_CONDUCT_EXIT_INTERVIEW') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_HANDOVER') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_IT') "
+            + "or hasPermission(null, 'RH_OFFBOARDING_STAGE_PAYROLL')")
 public class OffboardingController {
 
     private final OffboardingWorkflowService offboardingService;
@@ -205,10 +211,16 @@ public class OffboardingController {
         return offboardingService.validateAsManager(instanceId, request, actorId(auth));
     }
 
-    /** RH's validation and date adjustment. Refused until the manager has stamped. */
+    /**
+     * RH's validation and date adjustment. Refused until the manager has stamped.
+     *
+     * Permissions review RH-024: no @PreAuthorize of its own. The rule is the role designated
+     * for the file's pays (V66), falling back to RH_VALIDATE_OFFBOARDING | RH_MANAGE_OFFBOARDING
+     * where none is configured — `assertMayValidateAsHr` applies both. The annotation added
+     * those codes on top, so a designated role without them saw the button (canValidateAsHr)
+     * and got 403.
+     */
     @PostMapping("/api/hr/offboarding/{instanceId}/validation/hr")
-    @PreAuthorize("hasPermission(null, 'RH_VALIDATE_OFFBOARDING') "
-                + "or hasPermission(null, 'RH_MANAGE_OFFBOARDING')")
     public OffboardingWorkflowInstanceDto validateAsHr(
             @PathVariable Long instanceId,
             @Valid @RequestBody HrValidationRequestDto request,
@@ -277,6 +289,31 @@ public class OffboardingController {
             .header("Content-Disposition",
                 "attachment; filename=\"kit-rh-" + instanceId + ".zip\"")
             .body(zip);
+    }
+
+    /**
+     * Review RH-024: the file's own uploads, filed in the employee's documents. The
+     * justification is stage 1 (RH_MANAGE_OFFBOARDING); the PV is stage 3, checked in the
+     * service by the handover rule (named / hierarchical manager, STAGE_HANDOVER, MANAGE).
+     * Both used to go through the profile documents API and its profile-editing codes.
+     */
+    @PostMapping(value = "/api/hr/offboarding/{instanceId}/documents/justification",
+                 consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PreAuthorize("hasPermission(null, 'RH_MANAGE_OFFBOARDING')")
+    public OffboardingWorkflowInstanceDto uploadJustification(
+            @PathVariable Long instanceId,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+            Authentication auth) {
+        return offboardingService.attachInstanceDocument(instanceId, "justification", file, auth);
+    }
+
+    @PostMapping(value = "/api/hr/offboarding/{instanceId}/documents/minutes",
+                 consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public OffboardingWorkflowInstanceDto uploadHandoverMinutes(
+            @PathVariable Long instanceId,
+            @RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+            Authentication auth) {
+        return offboardingService.attachInstanceDocument(instanceId, "minutes", file, auth);
     }
 
     /**
@@ -405,6 +442,10 @@ public class OffboardingController {
      * optional sub-resource is 204.
      */
     @GetMapping("/api/hr/offboarding/{instanceId}/exit-interview")
+    // Review RH-024: the interview (reasons for leaving, the employee's opinion) is read by
+    // the stage's own codes, not by every holder of the class gate (IT, payroll…).
+    @PreAuthorize("hasPermission(null, 'RH_CONDUCT_EXIT_INTERVIEW') "
+                + "or hasPermission(null, 'RH_MANAGE_OFFBOARDING')")
     public ResponseEntity<ExitInterviewDto> getExitInterview(@PathVariable Long instanceId) {
         ExitInterviewDto dto = offboardingService.findExitInterview(instanceId);
         return dto != null ? ResponseEntity.ok(dto) : ResponseEntity.noContent().build();
