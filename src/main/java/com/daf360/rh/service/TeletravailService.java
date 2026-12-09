@@ -218,9 +218,13 @@ public class TeletravailService {
         if (!t.isPending()) {
             throw new AppException(ErrorCode.REQUEST_WRONG_STATUS, "Cette demande a déjà été traitée.");
         }
-        if (!canSettle && !approvers.canDecide(actorId, t.getResponsableId(), t.getResponsableAdjointId())) {
+        boolean approver = approvers.canDecide(actorId, t.getResponsableId(), t.getResponsableAdjointId());
+        if (!canSettle && !approver) {
             throw new AppException(ErrorCode.FORBIDDEN, "Vous n'êtes pas responsable de cette demande.");
         }
+        // Review RH-043: SETTLE_LEAVES decides a request it is not addressed to only inside
+        // the caller's entities — by number it reached any country.
+        if (!approver) requireInScope(t);
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
             Rules rules = rulesFor(t.getPaysId());
@@ -622,6 +626,21 @@ public class TeletravailService {
 
     private Teletravail require(Long id) {
         return repository.findById(id).orElseThrow(() -> new AppException(ErrorCode.TELETRAVAIL_NOT_FOUND));
+    }
+
+    /**
+     * Permissions review (same rule as RH-013): a request reached by its number must belong to
+     * one of the caller's entities — the lists were scoped, the actions by id were not.
+     */
+    public boolean inScope(Teletravail t) {
+        PaysScopeContext.Scope scope = tenantService.getPaysScope();
+        return scope.unfiltered() || (t.getPaysId() != null && scope.paysIds().contains(t.getPaysId()));
+    }
+
+    private void requireInScope(Teletravail t) {
+        if (!inScope(t)) {
+            throw new org.springframework.security.access.AccessDeniedException("Demande hors de votre périmètre");
+        }
     }
 
     /** One event through the routing engine. Failure is logged, never rethrown. */
