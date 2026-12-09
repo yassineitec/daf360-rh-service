@@ -462,6 +462,11 @@ public class AutorisationService {
     public Map<String, Long> counts(Long userId, String scopeKind, List<Long> paysIds) {
         List<Object[]> rows = switch (scopeKind) {
             case "manager" -> repository.countByStateForManager(userId);
+            // The team of /team (review RH-041): the « Mon équipe » page showed the caller's own.
+            case "team"    -> {
+                List<Long> team = approvers.subordinateUserIds(userId);
+                yield team.isEmpty() ? List.<Object[]>of() : repository.countByStateForEmployees(team);
+            }
             case "global"  -> {
                 int[] all = new int[1];
                 List<Long> ids = globalScope(paysIds, all);

@@ -223,6 +223,7 @@ public class AutorisationController {
      * Each scope asks for the codes of its list (review RH-039): the endpoint was open to any
      * signed-in user, and scope=global handed out the totals of the whole country perimeter.
      *   manager → GET_LEAVES | RESPONSE_LEAVE   (as /queue)
+     *   team    → GET_EMPLOYEES_LEAVES           (as /team, review RH-041)
      *   global  → GET_GLOBAL_LEAVES              (as /global)
      *   mine    → ADD_LEAVE | GET_LEAVES          (as /mine)
      * Any other value is refused.
@@ -234,6 +235,7 @@ public class AutorisationController {
                                     Authentication auth) {
         boolean allowed = switch (scope) {
             case "manager" -> has(auth, "GET_LEAVES") || has(auth, "RESPONSE_LEAVE");
+            case "team"    -> has(auth, "GET_EMPLOYEES_LEAVES");
             case "global"  -> has(auth, "GET_GLOBAL_LEAVES");
             case "mine"    -> has(auth, "ADD_LEAVE") || has(auth, "GET_LEAVES");
             default        -> false;
