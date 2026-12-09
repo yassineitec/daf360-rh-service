@@ -247,6 +247,8 @@ public class AutorisationService {
     @Transactional
     public Autorisation archive(Long id, Long actorId) {
         Autorisation a = require(id);
+        // DELETE_LEAVE acts inside the caller's countries only (review RH-042).
+        access.requireInScope(access.paysOf(a.getPaysId(), a.getCollaborateurId()));
         DemandeEtat before = a.getEtatDemande();
         a.setEtatDemande(DemandeEtat.ARCHIVE);
         a.setDecidedBy(actorId);
