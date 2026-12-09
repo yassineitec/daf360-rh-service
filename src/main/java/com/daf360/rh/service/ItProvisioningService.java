@@ -185,7 +185,7 @@ public class ItProvisioningService {
     }
 
     public ProvisioningResponse getProvisioning(Long id) {
-        ItProvisioning prov = findOrThrow(id);
+        ItProvisioning prov = findInScope(id);
         Candidate candidate = candidateRepo.findById(prov.getCandidateId())
                 .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
         List<ItAsset> saved = assetRepo.findByProvisioningId(id);
@@ -211,7 +211,7 @@ public class ItProvisioningService {
 
     public ProvisioningResponse updateProvisioning(Long id, UpdateProvisioningRequest dto,
                                                    Long itManagerId) {
-        ItProvisioning prov = findOrThrow(id);
+        ItProvisioning prov = findInScope(id);
         // Read before anything is touched: the log records what THIS save changed.
         Map<String, String> snapBefore = activitySnapshot(prov, assetRepo.findByProvisioningId(prov.getId()));
 
@@ -353,7 +353,7 @@ public class ItProvisioningService {
     }
 
     public ProvisioningResponse submitEmail(Long id, String ms365Email, Long itManagerId) {
-        ItProvisioning prov = findOrThrow(id);
+        ItProvisioning prov = findInScope(id);
         Candidate candidate = candidateRepo.findById(prov.getCandidateId())
                 .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
 
@@ -432,7 +432,7 @@ public class ItProvisioningService {
     }
 
     public ProvisioningResponse completeProvisioning(Long id, Long itManagerId) {
-        ItProvisioning prov = findOrThrow(id);
+        ItProvisioning prov = findInScope(id);
 
         if (prov.getMs365Email() == null || prov.getMs365Email().isBlank()) {
             throw new AppException(ErrorCode.IT_EMAIL_REQUIRED);
@@ -484,6 +484,33 @@ public class ItProvisioningService {
     private ItProvisioning findOrThrow(Long id) {
         return itProvRepo.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.IT_PROVISIONING_NOT_FOUND));
+    }
+
+    /**
+     * Review RH-013: a dossier opened by its id must belong to one of the caller's entities —
+     * the lists (/pending, /all) were scoped, the dossier itself was not (any IT_PROVISIONING
+     * holder could open, edit or close another country's dossier through the URL).
+     */
+    private ItProvisioning findInScope(Long id) {
+        ItProvisioning prov = findOrThrow(id);
+        requireInScope(prov);
+        return prov;
+    }
+
+    /** Same check for the « Activité » feed (GET /{id}/historique). */
+    @Transactional(readOnly = true)
+    public void requireInScope(Long id) {
+        requireInScope(findOrThrow(id));
+    }
+
+    private void requireInScope(ItProvisioning prov) {
+        var scope = tenantService.getPaysScope();
+        if (scope.unfiltered()) return;
+        Long paysId = prov.getCandidateId() == null ? null
+                : candidateRepo.findById(prov.getCandidateId()).map(c -> c.getPaysId()).orElse(null);
+        if (paysId == null || !scope.paysIds().contains(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException("Dossier hors de votre périmètre");
+        }
     }
 
     private ItAssetDto toAssetDto(ItAsset a) {

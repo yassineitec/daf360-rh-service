@@ -38,6 +38,7 @@ public class ItProvisioningController {
     @GetMapping("/{id}/historique")
     @PreAuthorize("hasPermission(null, 'IT_PROVISIONING')")
     public java.util.List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@PathVariable Long id) {
+        provisioningService.requireInScope(id);   // review RH-013: the caller's entities only
         return activityService.getActivity(id);
     }
 
