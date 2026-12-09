@@ -201,11 +201,17 @@ public class LeaveModificationService {
          * decide any pending proposal by id. SETTLE_LEAVES stays an override, as it is
          * everywhere else in this module, so HR can unblock a manager who has left.
          */
-        if (!tenantService.isAdmin()
-                && !actorId.equals(request.getResponsableId())
-                && !hasAuthority("SETTLE_LEAVES")) {
-            throw new AppException(ErrorCode.FORBIDDEN,
-                    "Vous n'êtes pas le responsable de cette demande.");
+        //
+        // Review RH-034: no admin shortcut any more (ADMIN_ROLES / RH_SUPER_ADMIN decided any
+        // proposal), and the SETTLE_LEAVES override acts inside the caller's countries only.
+        if (!actorId.equals(request.getResponsableId())) {
+            if (!hasAuthority("SETTLE_LEAVES")) {
+                throw new AppException(ErrorCode.FORBIDDEN,
+                        "Vous n'êtes pas le responsable de cette demande.");
+            }
+            LeaveRequest leave = leaves.findById(request.getAbsenceId()).orElse(null);
+            access.requireInScope(request.getPaysId() != null ? request.getPaysId()
+                    : leave == null ? null : access.paysOf(leave.getPaysId(), leave.getCollaborateurId()));
         }
 
         request.setDecidedByManager(actorId);
@@ -379,6 +385,14 @@ public class LeaveModificationService {
         Map<String, Long> out = new HashMap<>();
         out.put("manager",  repository.countByResponsableIdAndEtat(
                 userId, ModificationState.PENDING_MANAGER));
+        // The HR figures are the HR stage's (review RH-034): a manager was shown the totals of
+        // the whole country perimeter.
+        if (!hasAuthority("RESPOND_MODIFICATION_HR")) {
+            out.put("hr", 0L);
+            out.put("approved", 0L);
+            out.put("rejected", 0L);
+            return out;
+        }
         out.put("hr",       repository.countForHr(ModificationState.PENDING_HR, all, ids));
         out.put("approved", repository.countForHr(ModificationState.APPROVED, all, ids));
         out.put("rejected", repository.countForHr(ModificationState.REJECTED, all, ids));
