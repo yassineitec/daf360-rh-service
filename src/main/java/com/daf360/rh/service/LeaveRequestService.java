@@ -508,7 +508,11 @@ public class LeaveRequestService {
      */
     @Transactional
     public LeaveRequest archive(Long id, Long actorId) {
-        DemandeEtat before = require(id).getEtatDemande();
+        LeaveRequest current = require(id);
+        // DELETE_LEAVE acts inside the caller's countries only (review RH-037): archiving by id
+        // reached any entity, and it refunds an approved congé's days.
+        access.requireInScope(access.paysOf(current.getPaysId(), current.getCollaborateurId()));
+        DemandeEtat before = current.getEtatDemande();
         LeaveRequest saved = archive(id, actorId, null);
         // HR's removal (DELETE_LEAVE) — the employee was told nothing and found a validated
         // congé gone. Not from the three-arg form: an approved cancellation proposal already
