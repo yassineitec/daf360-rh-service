@@ -202,11 +202,14 @@ public class MissionController {
 
     // ── Shared ────────────────────────────────────────────────────────────────
 
-    /** Detail for any of the three desks. */
+    /**
+     * Detail for any of the three desks — the planner's own missions, billeterie and finance
+     * within their country scope (review RH-027, checked in {@link MissionService#getById}).
+     */
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_MANAGE_MISSION_BILLETERIE','FACT_APPROVE_MISSION_COST')")
-    public MissionDto detail(@PathVariable Long id) {
-        return service.getById(id);
+    public MissionDto detail(@PathVariable Long id, Authentication auth) {
+        return service.getById(id, actorId(auth));
     }
 
     /**

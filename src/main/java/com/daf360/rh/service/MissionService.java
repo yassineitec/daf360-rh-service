@@ -1,5 +1,6 @@
 package com.daf360.rh.service;
 
+import com.daf360.rh.common.PermissionCatalog;
 import com.daf360.rh.domain.Mission;
 import com.daf360.rh.domain.MissionChangeRequest;
 import com.daf360.rh.domain.MissionExpense;
@@ -20,6 +21,8 @@ import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -497,13 +500,42 @@ public class MissionService {
     // ── Shared read path ──────────────────────────────────────────────────────
 
     /**
-     * Detail view. Not gated on ownership: the three permissions that reach this endpoint
-     * (manager, RH, finance) are all legitimate readers of any mission they can see in
-     * their queue. The employee's own path goes through {@link #getForEmployee}.
+     * Detail view for the three desks. The employee's own path goes through {@link #getForEmployee}.
+     *
+     * Review RH-027 / RH-028: each desk reads what its queue shows, no more. A planner
+     * ({@code RH_CREATE_MISSION}) reads the missions they planned; billeterie and finance read
+     * the missions of their country scope. Before, any of the three codes read any mission of
+     * any country (fees, advance, hotel, tickets) by changing the id in the URL.
      */
     @Transactional(readOnly = true)
-    public MissionDto getById(Long missionId) {
-        return toDto(load(missionId), true);
+    public MissionDto getById(Long missionId, Long callerId) {
+        Mission mission = load(missionId);
+        boolean planner = hasAuthority(PermissionCatalog.RH_CREATE_MISSION)
+                && Objects.equals(mission.getCreatedBy(), callerId);
+        boolean desk = (hasAuthority(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
+                        || hasAuthority(FACT_APPROVE_MISSION_COST))
+                && inScope(mission);
+        if (!planner && !desk) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Cette mission n'est ni l'une des vôtres ni dans votre périmètre pays");
+        }
+        return toDto(mission, true);
+    }
+
+    /** Finance's code — not in this service's catalog (see PermissionCatalog « Missions »). */
+    private static final String FACT_APPROVE_MISSION_COST = "FACT_APPROVE_MISSION_COST";
+
+    /** The mission's country is one of the caller's (an unfiltered scope covers every country). */
+    private boolean inScope(Mission mission) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered()
+                || (mission.getPaysId() != null && scope.paysIds().contains(mission.getPaysId()));
+    }
+
+    private static boolean hasAuthority(String code) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) return false;
+        return auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
