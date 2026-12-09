@@ -90,6 +90,8 @@ public class LeaveRequestService {
     private final NotificationRoutingService routing;
     /** « This afternoon, asked in the morning » — see validateScheduling. */
     private final HalfDayCutoffService halfDays;
+    /** Row rules: who may read a request, and the country perimeter of the HR overrides. */
+    private final LeaveAccessGuard access;
 
     // ═══ The request form ════════════════════════════════════════════════════
 
@@ -385,9 +387,14 @@ public class LeaveRequestService {
                     "Cette demande a déjà été traitée.");
         }
         // Rule 3 — the approver dropdown is a convenience; this is the control.
-        if (!canSettle && !approvers.canDecide(actorId, request.getResponsableId(), request.getResponsableAdjointId())) {
-            throw new AppException(ErrorCode.FORBIDDEN,
-                    "Vous n'êtes pas responsable de cette demande.");
+        if (!approvers.canDecide(actorId, request.getResponsableId(), request.getResponsableAdjointId())) {
+            if (!canSettle) {
+                throw new AppException(ErrorCode.FORBIDDEN,
+                        "Vous n'êtes pas responsable de cette demande.");
+            }
+            // The SETTLE_LEAVES override acts inside the caller's countries only (review
+            // RH-032): an HR of one entity decided another entity's request by its id.
+            access.requireInScope(access.paysOf(request.getPaysId(), request.getCollaborateurId()));
         }
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
@@ -875,6 +882,13 @@ public class LeaveRequestService {
         return rows.isEmpty() ? new LeaveBalancesDto(null, null, null) : rows.get(0);
     }
 
+    /** Someone else's balances — 403 unless the caller is concerned (review RH-032). */
+    @Transactional(readOnly = true)
+    public LeaveBalancesDto balancesOf(Long collaborateurId, Long callerId) {
+        access.requireCanReadBalances(collaborateurId, callerId);
+        return balancesOf(collaborateurId);
+    }
+
     // ═══ Calendar ════════════════════════════════════════════════════════════
 
     /**
@@ -1012,10 +1026,14 @@ public class LeaveRequestService {
         return repository.save(request);
     }
 
-    /** The stored file, for download. Empty when nothing is attached. */
+    /**
+     * The stored file, for download. Empty when nothing is attached.
+     * 403 unless the caller may read this request (review RH-032, {@link LeaveAccessGuard#requireCanRead}).
+     */
     @Transactional(readOnly = true)
-    public Optional<EmployeeDocumentService.DownloadPayload> justification(Long requestId) {
+    public Optional<EmployeeDocumentService.DownloadPayload> justification(Long requestId, Long callerId) {
         LeaveRequest request = require(requestId);
+        access.requireCanRead(request, callerId);
         Long docId = request.getJustificatifDocumentId();
         if (docId == null) return Optional.empty();
 

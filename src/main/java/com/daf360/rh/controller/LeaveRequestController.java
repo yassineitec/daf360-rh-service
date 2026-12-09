@@ -104,7 +104,10 @@ public class LeaveRequestController {
      * therefore about one person. A filter only needs codes and labels.
      */
     @GetMapping("/types")
-    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('GET_GLOBAL_LEAVES')")
+    // Every code of the module (review RH-032/033/036): a catalogue of labels, nothing personal —
+    // a RESPONSE_LEAVE, GET_EMPLOYEES_LEAVES or SETTLE_LEAVES screen had an empty « Type » filter.
+    @PreAuthorize("hasAnyAuthority('GET_LEAVES', 'RESPONSE_LEAVE', 'GET_EMPLOYEES_LEAVES', "
+            + "'GET_GLOBAL_LEAVES', 'SETTLE_LEAVES')")
     public List<LeaveOptionDto> types(@RequestParam(defaultValue = "fr") String lang) {
         return service.typeCatalogue(lang);
     }
@@ -141,14 +144,19 @@ public class LeaveRequestController {
      * when the document was since deleted: "there is no file" is the honest answer, and a 500
      * would suggest the request itself is broken.
      *
+     * PER REQUEST (review RH-032): the codes only open the endpoint; the service then requires
+     * the owner, one of its approvers, a manager of the employee's team, or GET_GLOBAL_LEAVES |
+     * SETTLE_LEAVES inside the caller's countries ({@code LeaveAccessGuard#requireCanRead}) —
+     * any employee could download any certificate by changing the id.
+     *
      * `inline` with an RFC 5987 filename, the same as the employee-document download, so a
      * PDF or an image opens in the browser and accented names survive.
      */
     @GetMapping("/{id}/justification")
     @PreAuthorize("hasAnyAuthority('GET_LEAVES', 'RESPONSE_LEAVE', 'GET_EMPLOYEES_LEAVES', "
             + "'GET_GLOBAL_LEAVES', 'SETTLE_LEAVES')")
-    public ResponseEntity<Resource> downloadJustification(@PathVariable Long id) {
-        return service.justification(id)
+    public ResponseEntity<Resource> downloadJustification(@PathVariable Long id, Authentication auth) {
+        return service.justification(id, actorId(auth))
                 .map(payload -> {
                     String encoded = java.net.URLEncoder
                             .encode(payload.fileName(), java.nio.charset.StandardCharsets.UTF_8)
@@ -220,8 +228,10 @@ public class LeaveRequestController {
 
     // ═══ The manager's queue ═════════════════════════════════════════════════
 
+    // GET_LEAVES | RESPONSE_LEAVE, as the screen and /api/hr/autorisations/queue (review RH-032):
+    // a RESPONSE_LEAVE-only role opened the page and got a 403. The rows stay the caller's own.
     @GetMapping("/queue")
-    @PreAuthorize("hasAuthority('GET_LEAVES')")
+    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
     public Map<String, Object> queue(@RequestParam(required = false) DemandeEtat etat,
                                      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
@@ -242,7 +252,7 @@ public class LeaveRequestController {
 
     /** KPI counts for the queue — the whole queue, not the page the table is showing. */
     @GetMapping("/queue/counts")
-    @PreAuthorize("hasAuthority('GET_LEAVES')")
+    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
     public Map<String, Long> queueCounts(Authentication auth) {
         return service.queueCounts(actorId(auth));
     }
@@ -420,12 +430,16 @@ public class LeaveRequestController {
      * a manager who may take that decision but may not see the number it moves is being asked
      * to decide blind. It exposes three day-counts about one employee, to someone who already
      * holds the power to change them.
+     *
+     * PER EMPLOYEE (review RH-032): the codes no longer reach just anyone — an approver named on
+     * one of this employee's congés, a manager of their team, or SETTLE_LEAVES inside the
+     * caller's countries ({@code LeaveAccessGuard#requireCanReadBalances}).
      */
     @GetMapping("/balances/{collaborateurId}")
     @PreAuthorize("hasAuthority('SETTLE_LEAVES') or hasAuthority('GET_EMPLOYEES_LEAVES') "
             + "or hasAuthority('RESPONSE_LEAVE')")
-    public LeaveBalancesDto balancesOf(@PathVariable Long collaborateurId) {
-        return service.balancesOf(collaborateurId);
+    public LeaveBalancesDto balancesOf(@PathVariable Long collaborateurId, Authentication auth) {
+        return service.balancesOf(collaborateurId, actorId(auth));
     }
 
     /**
