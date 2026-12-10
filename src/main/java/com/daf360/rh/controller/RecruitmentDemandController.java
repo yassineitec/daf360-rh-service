@@ -87,24 +87,28 @@ public class RecruitmentDemandController {
     @GetMapping("/{id}/candidates")
     @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'RH_CREATE_RECRUITMENT_DEMAND') "
             + "or hasPermission(null, 'RH_APPROVE_RECRUITMENT_DEMAND')")
-    public List<DemandCandidateDto> candidates(@PathVariable Long id) {
-        return service.candidatesOf(id);
+    public List<DemandCandidateDto> candidates(@PathVariable Long id, Authentication auth) {
+        // Review RH-021: RH_CREATE_RECRUITMENT_DEMAND alone → own demands only (service).
+        return service.candidatesOf(id, auth);
     }
 
     /** GET /{id}/history — the demand's « Historique » (drawer of its detail page). Gated like candidates above. */
     @GetMapping("/{id}/history")
     @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'RH_CREATE_RECRUITMENT_DEMAND') "
             + "or hasPermission(null, 'RH_APPROVE_RECRUITMENT_DEMAND')")
-    public List<DemandHistoryEvent> history(@PathVariable Long id) {
-        return service.history(id);
+    public List<DemandHistoryEvent> history(@PathVariable Long id, Authentication auth) {
+        return service.history(id, auth);   // review RH-021: same rule as candidates
     }
 
     @GetMapping("/{id}")
     // Review RH-008 adds CREATE_CANDIDATE: the creation wizard reads the picked demand to
     // pre-fill the post (it used to fill nothing, silently, for a creator without the read code).
-    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'CREATE_CANDIDATE')")
-    public RecruitmentDemandResponse getById(@PathVariable Long id) {
-        return service.getById(id);
+    // Review RH-021: + RH_APPROVE_RECRUITMENT_DEMAND, and RH_CREATE_RECRUITMENT_DEMAND on one's own
+    // demand (service); country checked.
+    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'CREATE_CANDIDATE') "
+            + "or hasPermission(null, 'RH_APPROVE_RECRUITMENT_DEMAND') or hasPermission(null, 'RH_CREATE_RECRUITMENT_DEMAND')")
+    public RecruitmentDemandResponse getById(@PathVariable Long id, Authentication auth) {
+        return service.getById(id, auth);
     }
 
     @PostMapping("/{id}/review")
