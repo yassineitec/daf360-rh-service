@@ -216,6 +216,21 @@ public final class PermissionCatalog {
      */
     public static final String ADMIN_VIEW_AS_ROLE      = "ADMIN_VIEW_AS_ROLE";
 
+    /**
+     * Permissions review RH-050: three /rh/admin cards that hung on HR_ADMIN_ROLES (the role
+     * administration code) or on the profile-edit codes get their own code.
+     * <ul>
+     *   <li>« Maquettes documents » — every /api/hr/admin/document-templates endpoint (they had
+     *       no permission check at all: any signed-in user could render a template with
+     *       another employee's salary in it);</li>
+     *   <li>« Assistant &amp; FAQ » — writing the help questions (HelpFaqService);</li>
+     *   <li>« Journal d'audit » — reading the RH audit timeline (AuditController).</li>
+     * </ul>
+     */
+    public static final String RH_ADMIN_DOCUMENT_TEMPLATES = "RH_ADMIN_DOCUMENT_TEMPLATES";
+    public static final String RH_ADMIN_HELP_FAQ           = "RH_ADMIN_HELP_FAQ";
+    public static final String RH_VIEW_AUDIT_LOG           = "RH_VIEW_AUDIT_LOG";
+
     // ── Module Payroll (must stay in sync with daf360-payroll-service PermissionCatalog) ─
     public static final String PAYROLL_RUN_SIMULATION              = "PAYROLL_RUN_SIMULATION";
     public static final String PAYROLL_VIEW_INDIVIDUAL             = "PAYROLL_VIEW_INDIVIDUAL";
@@ -275,7 +290,8 @@ public final class PermissionCatalog {
         new PermGroup("Missions",            List.of(RH_CREATE_MISSION, RH_MANAGE_MISSION_BILLETERIE)),
         new PermGroup("Temps de travail",    List.of(ADMIN_REGIMES, ADMIN_BREAKS)),
         new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_VIEW_IT_ASSETS, RH_MANAGE_IT_ASSETS)),
-        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE)),
+        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE,
+                                                     RH_ADMIN_DOCUMENT_TEMPLATES, RH_ADMIN_HELP_FAQ, RH_VIEW_AUDIT_LOG)),
         new PermGroup("Module Payroll",      List.of(
             PAYROLL_RUN_SIMULATION, PAYROLL_VIEW_INDIVIDUAL,
             PAYROLL_APPROVE_PARAMSET, PAYROLL_APPROVE_PARAMSET_FAST_TRACK,

@@ -259,13 +259,13 @@ public class AutorisationController {
      * the save would refuse — the trap the holidays screen fell into.
      */
     @GetMapping("/admin/rules")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS', 'GET_PAYS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS, GET_PAYS removed
     public List<AutorisationRulesDto> rules() {
         return rulesAdmin.list();
     }
 
     @PutMapping("/admin/rules/{paysId}")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS removed
     public AutorisationRulesDto updateRules(@PathVariable Long paysId,
                                             @RequestBody AutorisationRulesDto body,
                                             Authentication auth) {

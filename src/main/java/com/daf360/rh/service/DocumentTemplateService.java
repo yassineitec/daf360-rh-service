@@ -192,6 +192,7 @@ public class DocumentTemplateService {
     public byte[] render(Long templateId, Long employeeProfileId) {
         DocumentTemplate tmpl = findOrThrow(templateId);
         assertPaysOwnership(tmpl);
+        requireProfileInScope(employeeProfileId);
         Map<String, String> ctx = resolveContext(employeeProfileId, tmpl.getPaysId(), tmpl.getLang());
         putAdvanceSamples(ctx, tmpl.getLang());
         String resolved = replaceVariables(tmpl.getHtmlContent(), ctx);
@@ -233,6 +234,7 @@ public class DocumentTemplateService {
     /** Admin raw-HTML preview — renders arbitrary HTML without saving. */
     public byte[] previewRaw(String htmlContent, Long paysId, Long employeeProfileId, String lang) {
         Long effectivePaysId = tenantService.resolvePays(paysId);
+        requireProfileInScope(employeeProfileId);
         Map<String, String> ctx = resolveContext(employeeProfileId, effectivePaysId, lang);
         putAdvanceSamples(ctx, lang);
         String resolved = replaceVariables(htmlContent, ctx);
@@ -292,6 +294,24 @@ public class DocumentTemplateService {
         if (!tenantService.allows(tmpl.getPaysId())) {
             throw new AppException(ErrorCode.FORBIDDEN,
                 "Accès refusé : cette maquette appartient à un autre pays.");
+        }
+    }
+
+    /**
+     * Review RH-050: the admin previews (render, preview-raw) take an employeeProfileId from the
+     * request and resolve that person's data — salary, RIB, CIN — into the PDF. The profile must
+     * belong to one of the caller's entities; before, any id was accepted. {@code null} = the
+     * placeholder preview, nothing to check.
+     */
+    private void requireProfileInScope(Long employeeProfileId) {
+        if (employeeProfileId == null) return;
+        if (tenantService.getPaysScope().unfiltered()) return;
+        List<Long> pays = jdbc.queryForList(
+            "SELECT pays_id FROM [dbo].[employee_profiles] WHERE id = ?", Long.class, employeeProfileId);
+        Long paysId = pays.isEmpty() ? null : pays.get(0);
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Dossier hors de votre périmètre");
         }
     }
 

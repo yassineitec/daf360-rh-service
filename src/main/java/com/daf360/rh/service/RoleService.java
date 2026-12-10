@@ -119,6 +119,27 @@ public class RoleService {
         }).toList();
     }
 
+    /**
+     * Light role list for the pickers (review RH-050): id, names and user count — no
+     * permissions, no country scope. Sorted by French name.
+     */
+    @Transactional(readOnly = true)
+    public List<com.daf360.rh.dto.admin.RoleOptionDto> listRoleOptions() {
+        Map<Long, Integer> userCounts = new HashMap<>();
+        jdbc.query(
+                "SELECT role_id, COUNT(*) AS cnt FROM Users " +
+                "WHERE (isActive = 1 OR isActive IS NULL) GROUP BY role_id",
+                (RowCallbackHandler) rs ->
+                        userCounts.put(rs.getLong("role_id"), rs.getInt("cnt")));
+        return roleRepo.findAll().stream()
+                .sorted(java.util.Comparator.comparing(Role::getFrenchName,
+                        java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .map(r -> new com.daf360.rh.dto.admin.RoleOptionDto(
+                        r.getId(), r.getFrenchName(), r.getEnglishName(),
+                        userCounts.getOrDefault(r.getId(), 0)))
+                .toList();
+    }
+
     @Transactional(readOnly = true)
     public RoleResponseDto getRole(Long id) {
         return roleRepo.findById(id).map(r -> {

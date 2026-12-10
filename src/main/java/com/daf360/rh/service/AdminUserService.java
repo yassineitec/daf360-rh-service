@@ -175,6 +175,11 @@ public class AdminUserService {
         require(req.getEmail(), "email");
         if (req.getPaysId() == null) badRequest("paysId is required");
         if (req.getRoleId() == null) badRequest("roleId is required");
+        // Review RH-050: the new account lands in one of the caller's entities, and only a
+        // role administrator may hand out a role that administers roles — otherwise a
+        // CREATE_USER holder could mint an administrator account.
+        requirePaysInScope(req.getPaysId());
+        requireMayAssignRole(req.getRoleId());
 
         String email = req.getEmail().trim();
         // Defaults to a real person: an admin creating an account is almost always onboarding
@@ -217,6 +222,11 @@ public class AdminUserService {
     @Transactional
     public void setIsEmployee(Long userId, Boolean isEmployee, Long actorId) {
         if (isEmployee == null) badRequest("isEmployee is required");
+        AdminUserRow target = byId(userId);
+        if (target == null) {
+            throw new AppException(ErrorCode.NOT_FOUND, "Utilisateur introuvable: " + userId);
+        }
+        requirePaysInScope(target.getPaysId());
         int updated = jdbc.update(
             "UPDATE [dbo].[Users] SET is_employee = ? WHERE id = ?", isEmployee ? 1 : 0, userId);
         if (updated == 0) {
@@ -226,6 +236,37 @@ public class AdminUserService {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-050: an account written by its id (balances, person / technical flag) or
+     * created with a paysId must be in one of the caller's entities — the register was
+     * scoped, the writes were not. 403 otherwise; a role in « Tous les pays » passes.
+     */
+    private void requirePaysInScope(Long paysId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Compte hors de votre périmètre");
+        }
+    }
+
+    /**
+     * Review RH-050: a role holding ADMIN_ROLES or HR_ADMIN_ROLES can only be given by someone
+     * who holds one of them — CREATE_USER alone does not make an administrator.
+     */
+    private void requireMayAssignRole(Long roleId) {
+        Integer admin = jdbc.queryForObject(
+            "SELECT COUNT(*) FROM [dbo].[RolePermissions] WHERE role_id = ? " +
+            "AND permission IN ('ADMIN_ROLES', 'HR_ADMIN_ROLES')", Integer.class, roleId);
+        if (admin == null || admin == 0) return;
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        boolean callerAdmin = auth != null && auth.getAuthorities().stream()
+            .anyMatch(a -> "ADMIN_ROLES".equals(a.getAuthority()) || "HR_ADMIN_ROLES".equals(a.getAuthority()));
+        if (!callerAdmin) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Seul un administrateur des rôles peut attribuer ce rôle");
+        }
+    }
 
     private void require(String value, String field) {
         if (value == null || value.isBlank()) badRequest(field + " is required");
@@ -289,6 +330,8 @@ public class AdminUserService {
         if (before == null) {
             throw new AppException(ErrorCode.NOT_FOUND, "Utilisateur introuvable : " + userId);
         }
+        // Review RH-050: the register is scoped, the write by id was not.
+        requirePaysInScope(before.getPaysId());
 
         List<String> sets = new ArrayList<>();
         List<Object> args = new ArrayList<>();

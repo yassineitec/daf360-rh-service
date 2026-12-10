@@ -36,6 +36,7 @@ public class OffboardingValidatorController {
 
     private final OffboardingValidatorRepository repo;
     private final JdbcTemplate jdbc;
+    private final com.daf360.rh.security.TenantService tenantService;
 
     /** The role name is joined in so the screen can render it without a second call. */
     private static final String ROLE_NAME_SQL =
@@ -63,6 +64,7 @@ public class OffboardingValidatorController {
      */
     @GetMapping("/{paysId}")
     public ResponseEntity<ValidatorDto> get(@PathVariable Long paysId) {
+        requireInScope(paysId);
         return repo.findByPaysId(paysId)
             .map(v -> ResponseEntity.ok(toDto(v)))
             .orElseGet(() -> ResponseEntity.noContent().build());
@@ -70,7 +72,11 @@ public class OffboardingValidatorController {
 
     @GetMapping
     public List<ValidatorDto> list() {
-        return repo.findAll().stream().map(this::toDto).toList();
+        // Review RH-050: only the entities of the caller's perimeter.
+        boolean all = tenantService.getPaysScope().unfiltered();
+        return repo.findAll().stream()
+            .filter(v -> all || tenantService.allows(v.getPaysId()))
+            .map(this::toDto).toList();
     }
 
     @PutMapping("/{paysId}")
@@ -78,6 +84,7 @@ public class OffboardingValidatorController {
     public ValidatorDto set(@PathVariable Long paysId,
                             @RequestBody SaveValidatorRequest request,
                             Authentication auth) {
+        requireInScope(paysId);
         OffboardingValidator entity = repo.findByPaysId(paysId)
             .orElseGet(() -> OffboardingValidator.builder()
                 .paysId(paysId)
@@ -93,8 +100,21 @@ public class OffboardingValidatorController {
     @DeleteMapping("/{paysId}")
     @Transactional
     public ResponseEntity<Void> clear(@PathVariable Long paysId) {
+        requireInScope(paysId);
         repo.findByPaysId(paysId).ifPresent(repo::delete);
         return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Review RH-050: /{paysId} was not checked against the caller's perimeter — a holder could
+     * read or set the validator of any entity (403 now).
+     */
+    private void requireInScope(Long paysId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Entité hors de votre périmètre");
+        }
     }
 
     private ValidatorDto toDto(OffboardingValidator v) {
