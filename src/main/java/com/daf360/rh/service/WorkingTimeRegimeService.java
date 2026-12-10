@@ -195,6 +195,7 @@ public class WorkingTimeRegimeService {
     @Transactional(readOnly = true)
     public RegimeDetailDto getRegimeDetail(Long id) {
         WorkingTimeRegime regime = findOrThrow(id);
+        assertInScope(regime.getPaysId());   // review RH-050: the detail was readable by id from any entity
         LocalDate today = resolutionService.todayIn(regime.getPaysId());
         long empCount  = personalRepo.countEmployeesUsingFrom(id, today);
         long roleCount = roleAssignRepo.countUsingRegimeFrom(id, today);

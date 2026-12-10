@@ -217,13 +217,13 @@ public class TeletravailController {
     // ═══ Administration — the per-entity rules ═══════════════════════════════
 
     @GetMapping("/admin/rules")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS', 'GET_PAYS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS, GET_PAYS removed
     public List<TeletravailRulesDto> rules() {
         return rulesAdmin.list();
     }
 
     @PutMapping("/admin/rules/{paysId}")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS removed
     public TeletravailRulesDto updateRules(@PathVariable Long paysId,
                                            @RequestBody TeletravailRulesDto body,
                                            Authentication auth) {

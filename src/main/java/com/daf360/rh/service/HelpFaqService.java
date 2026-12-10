@@ -14,7 +14,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 /**
- * Admin › Assistant & FAQ. Writes need HR_ADMIN_ROLES (same as the document templates card);
+ * Admin › Assistant & FAQ. Writes need RH_ADMIN_HELP_FAQ (review RH-050 — was HR_ADMIN_ROLES);
  * the published questions are readable by every signed-in user, since the assistant and the
  * help page are open to everyone.
  */
@@ -27,7 +27,7 @@ public class HelpFaqService {
 
     /** Every question, published or not — the admin card. */
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_ADMIN_HELP_FAQ')")
     public List<HelpFaqDto> listAll() {
         return repo.findAllByOrderByPageKeyAscOrderIndexAscIdAsc().stream().map(this::toDto).toList();
     }
@@ -38,7 +38,7 @@ public class HelpFaqService {
         return repo.findByIsActiveTrueOrderByPageKeyAscOrderIndexAscIdAsc().stream().map(this::toDto).toList();
     }
 
-    @PreAuthorize("hasPermission(null, 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_ADMIN_HELP_FAQ')")
     public HelpFaqDto create(SaveHelpFaqRequest req, Long actorId) {
         HelpFaq faq = HelpFaq.builder()
                 .createdAt(OffsetDateTime.now())
@@ -48,7 +48,7 @@ public class HelpFaqService {
         return toDto(repo.save(faq));
     }
 
-    @PreAuthorize("hasPermission(null, 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_ADMIN_HELP_FAQ')")
     public HelpFaqDto update(Long id, SaveHelpFaqRequest req, Long actorId) {
         HelpFaq faq = find(id);
         apply(faq, req);
@@ -57,7 +57,7 @@ public class HelpFaqService {
         return toDto(repo.save(faq));
     }
 
-    @PreAuthorize("hasPermission(null, 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_ADMIN_HELP_FAQ')")
     public HelpFaqDto setActive(Long id, boolean active, Long actorId) {
         HelpFaq faq = find(id);
         faq.setIsActive(active);
@@ -66,7 +66,7 @@ public class HelpFaqService {
         return toDto(repo.save(faq));
     }
 
-    @PreAuthorize("hasPermission(null, 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_ADMIN_HELP_FAQ')")
     public void delete(Long id) {
         repo.delete(find(id));
     }

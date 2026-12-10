@@ -12,13 +12,24 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+/**
+ * « Maquettes documents » (/rh/admin?tab=document-templates). Permissions review RH-050: the
+ * whole controller had NO permission check — any signed-in user could list, create, edit and
+ * disable the templates of their entity, and render one (or raw HTML) against ANY employee
+ * profile, so a template holding {{employee.salary}} printed anybody's salary. Every endpoint
+ * now needs RH_ADMIN_DOCUMENT_TEMPLATES, and a profile outside the caller's entities is
+ * refused (DocumentTemplateService.requireProfileInScope). The production renders
+ * (PdfDocumentService → renderByName) do not go through this controller.
+ */
 @RestController
 @RequiredArgsConstructor
+@PreAuthorize("hasAuthority('RH_ADMIN_DOCUMENT_TEMPLATES')")
 public class DocumentTemplateController {
 
     private final DocumentTemplateService svc;
