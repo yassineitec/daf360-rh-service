@@ -1,5 +1,6 @@
 package com.daf360.rh.service;
 
+import com.daf360.rh.common.PermissionCatalog;
 import com.daf360.rh.domain.Mission;
 import com.daf360.rh.domain.MissionChangeRequest;
 import com.daf360.rh.domain.MissionExpense;
@@ -20,6 +21,8 @@ import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -180,7 +183,8 @@ public class MissionService {
      * meaningless.
      */
     public MissionDto saveExpenses(Long missionId, MissionExpenseDto dto, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_EXPENSES_LOCKED,
                     "Les frais ne sont plus modifiables (statut = " + mission.getStatus() + ")");
@@ -230,7 +234,8 @@ public class MissionService {
      * manager for a one-day shift would stall it. Every adjustment is traced.
      */
     public MissionDto adjustByHr(Long missionId, CreateMissionRequest req, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -261,7 +266,8 @@ public class MissionService {
 
     /** RH validates and hands the file to finance. Refused until the sheet exists. */
     public MissionDto validateByHr(Long missionId, String notes, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -284,7 +290,7 @@ public class MissionService {
 
     /** RH refuses the mission outright. Terminal — the manager re-plans if needed. */
     public MissionDto rejectByHr(Long missionId, String notes, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -465,7 +471,7 @@ public class MissionService {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette demande a déjà été traitée");
         }
-        Mission mission = load(request.getMissionId());
+        Mission mission = loadForDesk(request.getMissionId());
 
         if (Boolean.TRUE.equals(dto.getAccept())) {
             if (request.getRequestType() == MissionChangeRequestType.CANCELLATION) {
@@ -497,13 +503,42 @@ public class MissionService {
     // ── Shared read path ──────────────────────────────────────────────────────
 
     /**
-     * Detail view. Not gated on ownership: the three permissions that reach this endpoint
-     * (manager, RH, finance) are all legitimate readers of any mission they can see in
-     * their queue. The employee's own path goes through {@link #getForEmployee}.
+     * Detail view for the three desks. The employee's own path goes through {@link #getForEmployee}.
+     *
+     * Review RH-027 / RH-028: each desk reads what its queue shows, no more. A planner
+     * ({@code RH_CREATE_MISSION}) reads the missions they planned; billeterie and finance read
+     * the missions of their country scope. Before, any of the three codes read any mission of
+     * any country (fees, advance, hotel, tickets) by changing the id in the URL.
      */
     @Transactional(readOnly = true)
-    public MissionDto getById(Long missionId) {
-        return toDto(load(missionId), true);
+    public MissionDto getById(Long missionId, Long callerId) {
+        Mission mission = load(missionId);
+        boolean planner = hasAuthority(PermissionCatalog.RH_CREATE_MISSION)
+                && Objects.equals(mission.getCreatedBy(), callerId);
+        boolean desk = (hasAuthority(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
+                        || hasAuthority(FACT_APPROVE_MISSION_COST))
+                && inScope(mission);
+        if (!planner && !desk) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Cette mission n'est ni l'une des vôtres ni dans votre périmètre pays");
+        }
+        return toDto(mission, true);
+    }
+
+    /** Finance's code — not in this service's catalog (see PermissionCatalog « Missions »). */
+    private static final String FACT_APPROVE_MISSION_COST = "FACT_APPROVE_MISSION_COST";
+
+    /** The mission's country is one of the caller's (an unfiltered scope covers every country). */
+    private boolean inScope(Mission mission) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered()
+                || (mission.getPaysId() != null && scope.paysIds().contains(mission.getPaysId()));
+    }
+
+    private static boolean hasAuthority(String code) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) return false;
+        return auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
@@ -546,6 +581,31 @@ public class MissionService {
         return missionRepo.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.MISSION_NOT_FOUND,
                         "Mission introuvable : id=" + id));
+    }
+
+    /**
+     * Review RH-029: a billeterie action by id (price, adjust, validate, refuse, answer an ask)
+     * only on a mission of the caller's country scope. The queues were scoped, the actions
+     * were not — any mission of any country could be priced or sent to finance by its id.
+     */
+    private Mission loadForDesk(Long id) {
+        Mission mission = load(id);
+        if (!inScope(mission)) {
+            throw new AppException(ErrorCode.FORBIDDEN, "Cette mission est hors de votre périmètre pays");
+        }
+        return mission;
+    }
+
+    /**
+     * Review RH-029, four eyes: the billeterie does not price, adjust or validate a mission
+     * it travels on or planned itself — someone else on the desk does.
+     */
+    private void assertNotOwnMission(Mission mission, Long callerId) {
+        if (Objects.equals(mission.getEmployeeUserId(), callerId)
+                || Objects.equals(mission.getCreatedBy(), callerId)) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Vous êtes le collaborateur ou le planificateur de cette mission : un autre agent de la billeterie doit la traiter");
+        }
     }
 
     private void trace(Mission mission, MissionStatus from, MissionStatus to,
