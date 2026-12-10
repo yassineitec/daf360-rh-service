@@ -346,9 +346,11 @@ public class EmployeeProfileController {
      * Accepts: multipart/form-data with field "file"
      */
     @PostMapping(value = "/{id}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    // Review RH-002: no role-admin codes. HR_CREATE_PROFILE stays for the onboarding photo
-    // (RH-015) and the creation page (RH-003).
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE')")
+    // Review RH-002: no role-admin codes. HR_CREATE_PROFILE stays for the creation page (RH-003).
+    // Review RH-015: HR_ONBOARDING sends the photo right after /complete — on an onboarded
+    // profile of its own entities only (ProfileAccess.canUploadOnboardingFile).
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE')"
+            + " or @profileAccess.canUploadOnboardingFile(#id, authentication)")
     public ResponseEntity<EmployeeProfileResponseDto> uploadPhoto(
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file,

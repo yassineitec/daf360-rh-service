@@ -129,6 +129,7 @@ public class ProfileAccess {
             "ID_CARD", "PASSPORT", "RESIDENCE_PERMIT", "RIB", "CNSS", "TAX_FORM");
 
     private final EmployeeProfileRepository profileRepository;
+    private final TenantService tenantService;
 
     // ── Checks (owner = the employee the dossier belongs to) ─────────────────
 
@@ -213,6 +214,23 @@ public class ProfileAccess {
 
     public boolean canReadLeaveBalances(Long profileId, Authentication auth) {
         return hasAny(auth, LEAVE_BALANCES) || isOwner(profileId, auth);
+    }
+
+    /**
+     * Review RH-015: the onboarding wizard sends the photo and the RIB right after /complete
+     * created the profile. HR_ONBOARDING may do it on a profile that came from a candidate
+     * (onboarded) of one of the caller's entities — nothing else of the dossier.
+     */
+    public boolean canUploadOnboardingFile(Long profileId, Authentication auth) {
+        if (!hasAny(auth, Set.of("HR_ONBOARDING")) || profileId == null) return false;
+        return profileRepository.findById(profileId)
+                .filter(p -> p.getCandidateId() != null)
+                .map(p -> {
+                    var scope = tenantService.getPaysScope();
+                    return scope.unfiltered()
+                            || (p.getPaysId() != null && scope.paysIds().contains(p.getPaysId()));
+                })
+                .orElse(false);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────

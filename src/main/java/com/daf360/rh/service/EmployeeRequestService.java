@@ -20,6 +20,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -119,6 +120,15 @@ public class EmployeeRequestService {
      */
     public RequestResponseDto processRequest(Long requestId, RequestProcessDto dto, Authentication auth) {
         EmployeeRequest request = findRequestOrThrow(requestId);
+        // Review RH-017: the caller's entities only (the list was scoped, /process was not),
+        // and four-eyes — an HR agent never decides on their own request.
+        if (!inScope(paysOf(request))) {
+            throw new AccessDeniedException("Demande hors de votre périmètre");
+        }
+        if (isRequester(request, auth)) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Vous ne pouvez pas traiter votre propre demande.");
+        }
         RequestTypeCatalog type = findTypeOrThrow(request.getRequestTypeId());
 
         if (!List.of(RequestStatus.SUBMITTED, RequestStatus.IN_REVIEW, RequestStatus.PENDING_L2)
@@ -214,10 +224,14 @@ public class EmployeeRequestService {
 
     // ── Cancel ────────────────────────────────────────────────────────────────
 
-    public RequestResponseDto cancelRequest(Long requestId, Long profileId, Authentication auth) {
+    /**
+     * Review RH-017: the owner is the CALLER (token), not the profileId the client sends — that
+     * parameter let anyone cancel anyone's SUBMITTED request. It is still accepted, and ignored.
+     */
+    public RequestResponseDto cancelRequest(Long requestId, Authentication auth) {
         EmployeeRequest request = findRequestOrThrow(requestId);
 
-        if (!request.getEmployeeProfileId().equals(profileId)) {
+        if (!isRequester(request, auth)) {
             throw new AppException(ErrorCode.FORBIDDEN, "Vous ne pouvez annuler que vos propres demandes");
         }
         if (request.getStatus() != RequestStatus.SUBMITTED) {
@@ -234,6 +248,20 @@ public class EmployeeRequestService {
     }
 
     // ── List ──────────────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-017: one employee's requests (?profileId=) — the employee themself, or
+     * HR_UPDATE_PROFILE when that employee is in the caller's entities. Without profileId the
+     * controller already requires HR_UPDATE_PROFILE (the RH desk, scoped by country below).
+     */
+    @Transactional(readOnly = true)
+    public void requireCanListFor(Long profileId, Authentication auth) {
+        EmployeeProfile p = findProfileOrThrow(profileId);
+        Long me = callerUserId(auth);
+        if (me != null && me.equals(p.getUserId())) return;
+        if (hasAuthority(auth, HR_DESK) && inScope(p.getPaysId())) return;
+        throw new AccessDeniedException("Demandes hors de votre périmètre");
+    }
 
     @Transactional(readOnly = true)
     public Page<RequestResponseDto> listRequests(RequestFilterDto filter, Pageable pageable) {
@@ -275,6 +303,19 @@ public class EmployeeRequestService {
                 ? pageable
                 : PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(),
                         Sort.by(Sort.Direction.DESC, "createdAt"));
+    }
+
+    /**
+     * Review RH-019: reading one request (GET /{id}, /historique, /document) — the requester
+     * themself, or HR_UPDATE_PROFILE when the request is in the caller's entities. Was open to
+     * any signed-in user (reason, attachment, name, generated documents by the request's number).
+     */
+    @Transactional(readOnly = true)
+    public void requireReadable(Long requestId, Authentication auth) {
+        EmployeeRequest r = findRequestOrThrow(requestId);
+        if (isRequester(r, auth)) return;
+        if (hasAuthority(auth, HR_DESK) && inScope(paysOf(r))) return;
+        throw new AccessDeniedException("Demande hors de votre périmètre");
     }
 
     @Transactional(readOnly = true)
@@ -382,6 +423,43 @@ public class EmployeeRequestService {
                             return ad;
                         }).collect(Collectors.toList()));
         return dto;
+    }
+
+    // ── Access (review RH-017 / RH-019) ──────────────────────────────────────
+
+    /** The RH desk: lists, processes and reads every request of its entities. */
+    private static final String HR_DESK = "HR_UPDATE_PROFILE";
+
+    private static Long callerUserId(Authentication auth) {
+        if (auth == null || auth.getPrincipal() == null) return null;
+        try { return Long.valueOf(auth.getPrincipal().toString()); }
+        catch (NumberFormatException e) { return null; }
+    }
+
+    private static boolean hasAuthority(Authentication auth, String code) {
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> code.equals(a.getAuthority()));
+    }
+
+    /** True when the caller is the employee who filed the request. */
+    private boolean isRequester(EmployeeRequest r, Authentication auth) {
+        Long me = callerUserId(auth);
+        if (me == null || r.getEmployeeProfileId() == null) return false;
+        return profileRepo.findById(r.getEmployeeProfileId())
+                .map(p -> me.equals(p.getUserId()))
+                .orElse(false);
+    }
+
+    /** The request's entity — stamped on the request, else the requester's. */
+    private Long paysOf(EmployeeRequest r) {
+        if (r.getPaysId() != null) return r.getPaysId();
+        return r.getEmployeeProfileId() == null ? null
+                : profileRepo.findById(r.getEmployeeProfileId()).map(EmployeeProfile::getPaysId).orElse(null);
+    }
+
+    private boolean inScope(Long paysId) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered() || (paysId != null && scope.paysIds().contains(paysId));
     }
 
     private String actorId(Authentication auth) {

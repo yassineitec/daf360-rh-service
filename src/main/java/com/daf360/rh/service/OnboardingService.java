@@ -217,14 +217,40 @@ public class OnboardingService {
                 .build();
     }
 
+    /**
+     * Review RH-015: an onboarding file opened by its candidate id must belong to one of the
+     * caller's entities — the lists (/pending, /kpi) were scoped, the file itself was not (any
+     * HR_ONBOARDING holder could read, save or complete another country's file through the URL).
+     */
+    private Candidate findInScope(Long candidateId) {
+        Candidate candidate = candidateRepo.findById(candidateId)
+                .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
+        requireInScope(candidate);
+        return candidate;
+    }
+
+    /** Same check for the « Activité » feed (GET /{candidateId}/historique). */
+    @Transactional(readOnly = true)
+    public void requireInScope(Long candidateId) {
+        findInScope(candidateId);
+    }
+
+    private void requireInScope(Candidate candidate) {
+        var scope = tenantService.getPaysScope();
+        if (scope.unfiltered()) return;
+        Long paysId = candidate.getPaysId();
+        if (paysId == null || !scope.paysIds().contains(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException("Dossier hors de votre périmètre");
+        }
+    }
+
     // =========================================================================
     // getOnboardingForm
     // =========================================================================
 
     @Transactional(readOnly = true)
     public OnboardingFormResponse getOnboardingForm(Long candidateId) {
-        Candidate candidate = candidateRepo.findById(candidateId)
-                .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
+        Candidate candidate = findInScope(candidateId);
 
         ItProvisioning prov = itProvisioningRepo.findByCandidateId(candidateId)
                 .orElse(null);
@@ -273,8 +299,7 @@ public class OnboardingService {
     // =========================================================================
 
     public Map<String, Object> saveDraft(Long candidateId, SaveDraftRequest dto, Long hrOfficerId) {
-        Candidate candidate = candidateRepo.findById(candidateId)
-                .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
+        Candidate candidate = findInScope(candidateId);
 
         if (!DRAFT_ALLOWED_STATUSES.contains(candidate.getStatus())) {
             throw new AppException(ErrorCode.ONBOARDING_STATUS_INVALID);
@@ -337,8 +362,7 @@ public class OnboardingService {
                                                     CompleteProfileRequest dto,
                                                     Long hrOfficerId) {
         // STEP 0 — Validate candidate
-        Candidate candidate = candidateRepo.findById(candidateId)
-                .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND));
+        Candidate candidate = findInScope(candidateId);
         if (!PENDING_STATUSES.contains(candidate.getStatus())) {
             throw new AppException(ErrorCode.ONBOARDING_STATUS_INVALID);
         }
@@ -864,6 +888,7 @@ public class OnboardingService {
         Candidate candidate = candidateRepo.findById(candidateId)
                 .orElseThrow(() -> new AppException(ErrorCode.CANDIDATE_NOT_FOUND,
                         "Candidat introuvable : id=" + candidateId));
+        requireInScope(candidate);   // review RH-015
         if (!DRAFT_ALLOWED_STATUSES.contains(candidate.getStatus())) {
             throw new AppException(ErrorCode.CANDIDATE_STATUS_INVALID,
                     "Le contrat ne peut être joint qu'à un candidat en cours d'onboarding.");
