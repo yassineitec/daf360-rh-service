@@ -80,8 +80,10 @@ public class ProfileAccess {
      * The directory (name, grade, department, entity, status) — also the employee picker of
      * the congé settlement, the offboarding wizard and every payroll screen, so those
      * screens' own codes open it. Any {@code PAYROLL_*} code counts (see {@link #canReadDirectory}).
+     * Since 2026-12-10 also every {@link #DETAIL} code: the « Profils » list is how a holder of a
+     * single section code (IT, contracts, documents…) finds the dossier it may open.
      */
-    static final Set<String> DIRECTORY = union(PROFILE, Set.of("SETTLE_LEAVES", "RH_MANAGE_OFFBOARDING"));
+    static final Set<String> DIRECTORY = union(PROFILE, DETAIL, Set.of("SETTLE_LEAVES", "RH_MANAGE_OFFBOARDING"));
 
     /*
      * SENSITIVE, CNSS and SALARY are the EXCEPTION to "a write code implies reading" (decision
