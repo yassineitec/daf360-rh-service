@@ -66,6 +66,13 @@ class OnboardingServiceTest {
 
     @InjectMocks OnboardingService service;
 
+    /** Callers see every country unless a test says otherwise (country checks, permissions review RH-013 / RH-015). */
+    @org.junit.jupiter.api.BeforeEach
+    void allCountries() {
+        lenient().when(tenantService.getPaysScope())
+                .thenReturn(new com.daf360.rh.security.PaysScopeContext.Scope(true, java.util.Set.of()));
+    }
+
     static final Long HR_ID        = 99L;
     static final Long CANDIDATE_ID = 20L;
     static final Long PAYS_ID      = 1L;
