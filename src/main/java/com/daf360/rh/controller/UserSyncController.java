@@ -8,13 +8,17 @@ import com.daf360.rh.service.LeaveApproverService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Internal service-to-service endpoint consumed by the facturation-service
@@ -80,18 +84,31 @@ public class UserSyncController {
     @GetMapping("/roles-for-sync")
     public List<RoleForSyncDto> rolesForSync() {
         log.debug("UserSyncController: serving roles-for-sync");
+        // Country scope resolved like the portal does when it mints a token
+        // (UserSyncService.extractPaysScope): a blank mode falls back to the legacy showAll.
         String sql = """
-                SELECT id, frenchName, englishName, parent_role_id, deleted
+                SELECT id, frenchName, englishName, parent_role_id, deleted,
+                       COALESCE(NULLIF(LTRIM(RTRIM(pays_scope_mode)), ''),
+                                CASE WHEN showAll = 1 THEN 'ALL' ELSE 'OWN' END) AS scope_mode
                 FROM Roles
                 ORDER BY id
                 """;
-        return jdbcTemplate.query(sql, (rs, rn) -> new RoleForSyncDto(
-                rs.getLong("id"),
-                rs.getString("frenchName"),
-                rs.getString("englishName"),
-                rs.getObject("parent_role_id", Long.class),
-                rs.getBoolean("deleted")
-        ));
+        Map<Long, List<Long>> paysByRole = new HashMap<>();
+        jdbcTemplate.query("SELECT role_id, pays_id FROM RolePaysScope WHERE pays_id IS NOT NULL",
+                (RowCallbackHandler) rs -> paysByRole
+                        .computeIfAbsent(rs.getLong("role_id"), k -> new ArrayList<>())
+                        .add(rs.getLong("pays_id")));
+        return jdbcTemplate.query(sql, (rs, rn) -> {
+            long id = rs.getLong("id");
+            return new RoleForSyncDto(
+                    id,
+                    rs.getString("frenchName"),
+                    rs.getString("englishName"),
+                    rs.getObject("parent_role_id", Long.class),
+                    rs.getBoolean("deleted"),
+                    rs.getString("scope_mode").trim().toUpperCase(),
+                    paysByRole.getOrDefault(id, List.of()));
+        });
     }
 
     /**
