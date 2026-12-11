@@ -138,7 +138,7 @@ public final class PermissionDescriptions {
         Map.entry("VIEW_ATTENDANCE_DASHBOARD", new Info("Tableau de bord assiduité", "Ouvre le tableau de bord Power BI d'assiduité.")),
         Map.entry("VIEW_AUDIT_LOG", new Info("Journal d'audit du timesheet", "Consulter le journal d'audit du module timesheet.")),
         Map.entry("VIEW_CANDIDATES", new Info("Consulter les candidats", "Ouvre les listes, le kanban et la fiche des candidats en lecture.")),
-        Map.entry("VIEW_DASHBOARD", new Info("Tableau de bord RH", "Voir les indicateurs de l'accueil RH.")),
+        Map.entry("VIEW_DASHBOARD", new Info("Accueil RH", "Ouvrir la page Accueil RH et ses anniversaires. Chaque bloc (effectifs, documents manquants, fins de période d’essai, raccourcis) demande en plus son propre code.")),
         Map.entry("VIEW_NOTIFICATIONS", new Info("Voir les notifications", "Consulter les notifications RH.")),
         Map.entry("VIEW_PRODUCTIVITY_DASHBOARD", new Info("Tableau de bord productivité", "Ouvre le tableau de bord Power BI de productivité.")),
         Map.entry("VIEW_WORKFLOW", new Info("Suivi des workflows", "Consulter le suivi des workflows RH."))

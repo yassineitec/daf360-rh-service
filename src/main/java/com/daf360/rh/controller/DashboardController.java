@@ -22,8 +22,11 @@ import java.util.List;
  *       profile list readers ({@code PROFILE_ACCESS.LIST});</li>
  *   <li>/missing-documents: the dossier's Documents tab readers ({@code ProfileAccess.DOCUMENTS});</li>
  *   <li>/fin-periode-essai: the Contrats tab readers ({@code ProfileAccess.CONTRACTS});</li>
- *   <li>/anniversaires: every authenticated user — day and month only, never the year.</li>
+ *   <li>/anniversaires: whoever opens the page — {@code VIEW_DASHBOARD} (2026-12-11, V151; was
+ *       every authenticated user) — day and month only, never the year.</li>
  * </ul>
+ * The page itself is gated by {@code VIEW_DASHBOARD} in the rh-frontend; the other endpoints
+ * keep their block code only (the same data is readable on its own screen with that code).
  * /weekly-stats, /recruitment-stats and /recent-activity were removed (no caller).
  */
 @RestController
@@ -71,7 +74,7 @@ public class DashboardController {
     }
 
     @GetMapping("/anniversaires")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAuthority('VIEW_DASHBOARD')")
     public ResponseEntity<List<AnniversaireDto>> getAnniversaires(
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(dashboardService.getAnniversaires(0, paysId));

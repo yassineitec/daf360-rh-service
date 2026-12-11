@@ -6,6 +6,7 @@ public final class PermissionCatalog {
     private PermissionCatalog() {}
 
     // ── Consultation ──────────────────────────────────────────────────────────
+    /** Opens the Accueil RH page (/rh/accueil) and its birthdays (2026-12-11, V151). */
     public static final String VIEW_DASHBOARD          = "VIEW_DASHBOARD";
     public static final String VIEW_CANDIDATES         = "VIEW_CANDIDATES";
     public static final String VIEW_WORKFLOW           = "VIEW_WORKFLOW";
