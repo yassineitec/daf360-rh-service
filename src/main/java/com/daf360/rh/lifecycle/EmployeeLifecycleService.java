@@ -54,6 +54,21 @@ public class EmployeeLifecycleService {
     private final JdbcTemplate                       jdbc;
     private final ObjectMapper                       objectMapper;
 
+    /** Field-injected, optional: hand-built services (tests) keep their constructor. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.daf360.rh.security.TenantService tenantService;
+
+    /**
+     * Review RH-050: the « Échéances de contrat » configs are read and written only for the
+     * caller's entities — paysId and the config id were not checked (403 otherwise).
+     */
+    private void requireConfigInScope(Long paysId) {
+        if (tenantService == null || tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException("Entité hors de votre périmètre");
+        }
+    }
+
     // ── Create contract ───────────────────────────────────────────────────────
 
     @PreAuthorize("hasPermission(null, 'RH_CREATE_CONTRACT')")
@@ -575,8 +590,9 @@ public class EmployeeLifecycleService {
 
     /** Every configured contract type of one pays — the admin screen's grid. */
     @Transactional(readOnly = true)
-    @PreAuthorize("hasPermission(null, 'ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_MANAGE_ALERTS')")
     public List<ContractTypeConfigDto> listConfigs(Long paysId) {
+        requireConfigInScope(paysId);
         return configRepo.findByPaysId(paysId).stream()
             .sorted(Comparator.comparing(ContractTypeConfig::getContractTypeCode))
             .map(this::mapToConfigDto)
@@ -590,12 +606,13 @@ public class EmployeeLifecycleService {
      * threw D3-95 there and no expiry alert could be configured. The admin screen offers to
      * create the missing types from here, with the entity defaults unless values are given.
      */
-    @PreAuthorize("hasPermission(null, 'ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_MANAGE_ALERTS')")
     public ContractTypeConfigDto createConfig(Long paysId, String contractTypeCode,
                                               UpdateContractTypeConfigRequest dto, Long createdBy) {
         if (paysId == null || contractTypeCode == null || contractTypeCode.isBlank()) {
             throw new BusinessRuleException("D3-105", "Pays et type de contrat obligatoires.");
         }
+        requireConfigInScope(paysId);
         // Rows are keyed by nature (CDI, CDD…): a list value (id or code) is reduced to its
         // nature, so the row is the one createContract / the alert job will actually read.
         String requested = contractTypeCode.trim().toUpperCase();
@@ -620,10 +637,11 @@ public class EmployeeLifecycleService {
         return dto != null ? updateConfig(config.getId(), dto, createdBy) : mapToConfigDto(config);
     }
 
-    @PreAuthorize("hasPermission(null, 'ADMIN_ROLES')")
+    @PreAuthorize("hasPermission(null, 'RH_MANAGE_ALERTS')")
     public ContractTypeConfigDto updateConfig(Long configId, UpdateContractTypeConfigRequest dto, Long updatedBy) {
         ContractTypeConfig config = configRepo.findById(configId)
             .orElseThrow(() -> new BusinessRuleException("D3-105", "Configuration introuvable."));
+        requireConfigInScope(config.getPaysId());
 
         validateLeadDays(dto.getAlertDaysBeforeExpiry());
         validateLeadDays(dto.getAlertDaysBeforeTrialEnd());

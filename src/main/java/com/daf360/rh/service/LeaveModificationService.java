@@ -68,6 +68,8 @@ public class LeaveModificationService {
     private final WorkingDayCalculator workingDays;
     private final LeaveRequestMapper mapper;
     private final TenantService tenantService;
+    /** Row rules shared with the congé endpoints (review RH-032 … RH-035). */
+    private final LeaveAccessGuard access;
     /** Admin-configurable recipients and wording — see notifyChange. */
     private final NotificationRoutingService routing;
     /** rh-service has no Users entity; names come through JDBC, as everywhere else here. */
@@ -199,11 +201,17 @@ public class LeaveModificationService {
          * decide any pending proposal by id. SETTLE_LEAVES stays an override, as it is
          * everywhere else in this module, so HR can unblock a manager who has left.
          */
-        if (!tenantService.isAdmin()
-                && !actorId.equals(request.getResponsableId())
-                && !hasAuthority("SETTLE_LEAVES")) {
-            throw new AppException(ErrorCode.FORBIDDEN,
-                    "Vous n'êtes pas le responsable de cette demande.");
+        //
+        // Review RH-034: no admin shortcut any more (ADMIN_ROLES / RH_SUPER_ADMIN decided any
+        // proposal), and the SETTLE_LEAVES override acts inside the caller's countries only.
+        if (!actorId.equals(request.getResponsableId())) {
+            if (!hasAuthority("SETTLE_LEAVES")) {
+                throw new AppException(ErrorCode.FORBIDDEN,
+                        "Vous n'êtes pas le responsable de cette demande.");
+            }
+            LeaveRequest leave = leaves.findById(request.getAbsenceId()).orElse(null);
+            access.requireInScope(request.getPaysId() != null ? request.getPaysId()
+                    : leave == null ? null : access.paysOf(leave.getPaysId(), leave.getCollaborateurId()));
         }
 
         request.setDecidedByManager(actorId);
@@ -377,6 +385,14 @@ public class LeaveModificationService {
         Map<String, Long> out = new HashMap<>();
         out.put("manager",  repository.countByResponsableIdAndEtat(
                 userId, ModificationState.PENDING_MANAGER));
+        // The HR figures are the HR stage's (review RH-034): a manager was shown the totals of
+        // the whole country perimeter.
+        if (!hasAuthority("RESPOND_MODIFICATION_HR")) {
+            out.put("hr", 0L);
+            out.put("approved", 0L);
+            out.put("rejected", 0L);
+            return out;
+        }
         out.put("hr",       repository.countForHr(ModificationState.PENDING_HR, all, ids));
         out.put("approved", repository.countForHr(ModificationState.APPROVED, all, ids));
         out.put("rejected", repository.countForHr(ModificationState.REJECTED, all, ids));
@@ -395,13 +411,11 @@ public class LeaveModificationService {
         LeaveRequest leave = leaves.findById(absenceId)
                 .orElseThrow(() -> new AppException(ErrorCode.ABSENCE_NOT_FOUND));
 
-        boolean mine = leave.getCollaborateurId().equals(callerId);
-        boolean approver = callerId.equals(leave.getResponsableId())
-                        || callerId.equals(leave.getResponsableAdjointId());
-        if (!mine && !approver && !tenantService.isAdmin()
-                && !hasAuthority("SETTLE_LEAVES")
-                && !hasAuthority("GET_GLOBAL_LEAVES")
-                && !hasAuthority("GET_EMPLOYEES_LEAVES")) {
+        // One rule with the justificatif download (review RH-032, LeaveAccessGuard): the owner,
+        // an approver, a manager of the employee's team, or GET_GLOBAL_LEAVES | SETTLE_LEAVES
+        // inside the caller's countries. The admin shortcut is gone, and GET_EMPLOYEES_LEAVES /
+        // the HR codes no longer reach every congé of every entity.
+        if (!access.canRead(leave, callerId)) {
             throw new AppException(ErrorCode.FORBIDDEN,
                     "Ce congé ne vous concerne pas.");
         }

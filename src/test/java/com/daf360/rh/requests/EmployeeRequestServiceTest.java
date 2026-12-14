@@ -13,7 +13,12 @@ import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.*;
 import com.daf360.rh.service.*;
+import com.daf360.rh.security.PaysScopeContext;
+import com.daf360.rh.security.TenantService;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
@@ -53,8 +58,20 @@ class EmployeeRequestServiceTest {
     @Mock DocumentGenerationService    docService;
     @Mock NotificationService          notificationService;
     @Mock AuditService                 auditService;
+    @Mock TenantService                tenantService;
 
     @InjectMocks EmployeeRequestService service;
+
+    /** The requester (profile().userId = 100) — cancel takes the owner from the token (RH-017). */
+    private static final Authentication REQUESTER =
+            new UsernamePasswordAuthenticationToken("100", null, java.util.List.of());
+
+    @BeforeEach
+    void allCountries() {
+        // Review RH-017: /process checks the caller's entities — these tests run « all countries ».
+        lenient().when(tenantService.getPaysScope())
+                .thenReturn(new PaysScopeContext.Scope(true, java.util.Set.of()));
+    }
 
     private static final Long PROFILE_ID  = 1L;
     private static final Long TYPE_L1_ID  = 10L;
@@ -272,7 +289,8 @@ class EmployeeRequestServiceTest {
         when(approvalRepo.findByEmployeeRequestIdOrderByDecisionDate(anyLong()))
                 .thenReturn(Collections.emptyList());
 
-        RequestResponseDto result = service.cancelRequest(42L, PROFILE_ID, null);
+        when(profileRepo.findById(PROFILE_ID)).thenReturn(Optional.of(profile()));
+        RequestResponseDto result = service.cancelRequest(42L, REQUESTER);
 
         assertThat(result.getStatus()).isEqualTo(RequestStatus.CANCELLED);
     }
@@ -283,8 +301,9 @@ class EmployeeRequestServiceTest {
     void cancel_inReview_throwsCannotCancel() {
         EmployeeRequest req = requestWith(TYPE_L1_ID, RequestStatus.IN_REVIEW);
         when(requestRepo.findById(42L)).thenReturn(Optional.of(req));
+        when(profileRepo.findById(PROFILE_ID)).thenReturn(Optional.of(profile()));
 
-        assertThatThrownBy(() -> service.cancelRequest(42L, PROFILE_ID, null))
+        assertThatThrownBy(() -> service.cancelRequest(42L, REQUESTER))
                 .isInstanceOf(AppException.class)
                 .extracting(e -> ((AppException) e).getErrorCode())
                 .isEqualTo(ErrorCode.REQUEST_CANNOT_CANCEL);

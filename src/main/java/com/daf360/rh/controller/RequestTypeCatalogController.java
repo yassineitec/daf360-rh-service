@@ -34,17 +34,21 @@ public class RequestTypeCatalogController {
         return ResponseEntity.ok(typeService.getById(id));
     }
 
-    /** POST /api/hr/request-types — HR_ADMIN_ROLES only */
+    /**
+     * POST /api/hr/request-types. Writes need ADMIN_LISTS (review RH-050 — was HR_ADMIN_ROLES,
+     * the role-administration code): a per-entity catalogue of values, like the configurable
+     * lists. The service refuses an entity outside the caller's perimeter.
+     */
     @PostMapping
-    @PreAuthorize("hasAuthority('HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     public ResponseEntity<RequestTypeResponseDto> create(
             @Valid @RequestBody RequestTypeCreateDto dto, Authentication auth) {
         return ResponseEntity.status(HttpStatus.CREATED).body(typeService.create(dto, auth));
     }
 
-    /** PATCH /api/hr/request-types/{id} — HR_ADMIN_ROLES only */
+    /** PATCH /api/hr/request-types/{id} — ADMIN_LISTS, type of one of the caller's entities */
     @PatchMapping("/{id}")
-    @PreAuthorize("hasAuthority('HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     public ResponseEntity<RequestTypeResponseDto> update(
             @PathVariable Long id,
             @Valid @RequestBody RequestTypeCreateDto dto,
@@ -54,7 +58,7 @@ public class RequestTypeCatalogController {
 
     /** DELETE /api/hr/request-types/{id} — soft deactivate */
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAuthority('HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void deactivate(@PathVariable Long id, Authentication auth) {
         typeService.deactivate(id, auth);
@@ -62,7 +66,7 @@ public class RequestTypeCatalogController {
 
     /** POST /api/hr/request-types/seed — Admin: run default seeding */
     @PostMapping("/seed")
-    @PreAuthorize("hasAuthority('HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void seed() {
         typeService.seedDefaults();

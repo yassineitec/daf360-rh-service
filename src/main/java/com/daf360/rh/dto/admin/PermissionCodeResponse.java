@@ -9,4 +9,6 @@ public class PermissionCodeResponse {
 
     private String code;
     private String label;
+    /** What the code lets a person do — from PermissionDescriptions (generated). */
+    private String description;
 }

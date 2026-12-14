@@ -138,7 +138,17 @@ public class CandidateHistoryService {
         if (end.isBefore(start)) { LocalDate t = start; start = end; end = t; }
         Range range = new Range(scopedCandidateIds(),
                 start.minusDays(1).atStartOfDay(), end.plusDays(2).atStartOfDay());
-        return build(range, true, GLOBAL_MAX_ROWS, d -> true);
+        // Review RH-005: the offer amounts of this tab = RH_HIRE_CANDIDATE, like the board
+        // (RH-004) — no longer HR_ONBOARDING / IT_PROVISIONING.
+        return build(range, true, GLOBAL_MAX_ROWS, d -> true, callerCanHire());
+    }
+
+    /** The caller holds RH_HIRE_CANDIDATE (reviews RH-004 / RH-005: offer amounts). */
+    private static boolean callerCanHire() {
+        org.springframework.security.core.Authentication auth =
+                org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        return auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> com.daf360.rh.common.PermissionCatalog.RH_HIRE_CANDIDATE.equals(a.getAuthority()));
     }
 
     /**
@@ -181,8 +191,15 @@ public class CandidateHistoryService {
                 .map(String::valueOf).collect(Collectors.joining(",")) + ")";
     }
 
+    /** Salaries for the full-record readers — the rule of the candidate record and Onboarding. */
     private List<CandidateHistoryItem> build(Range range, boolean withCandidate, int max,
                                              java.util.function.Predicate<Draft> keep) {
+        return build(range, withCandidate, max, keep, interviewAccess.hasFullRecordAccess());
+    }
+
+    private List<CandidateHistoryItem> build(Range range, boolean withCandidate, int max,
+                                             java.util.function.Predicate<Draft> keep,
+                                             boolean showSalaries) {
         List<Draft> drafts = new ArrayList<>();
         drafts.addAll(fromActionLog(range));
         drafts.addAll(fromInterviews(range));
@@ -197,9 +214,8 @@ public class CandidateHistoryService {
                 .limit(max)
                 .toList();
 
-        // Same rule as the candidate record (getCandidateForViewer): salaries are for the
-        // full-record readers only. A reader without it still sees every action, not the figures.
-        if (!interviewAccess.hasFullRecordAccess()) {
+        // A reader without the salary right still sees every action, not the figures.
+        if (!showSalaries) {
             kept.forEach(d -> d.details.keySet().removeAll(SALARY_KEYS));
         }
 

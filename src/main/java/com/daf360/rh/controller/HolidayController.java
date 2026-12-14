@@ -47,7 +47,7 @@ public class HolidayController {
 
     /** POST /api/hr/admin/holidays — requires CREATE_HOLIDAY */
     @PostMapping
-    @PreAuthorize("hasAnyAuthority('CREATE_HOLIDAY', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('CREATE_HOLIDAY')")   // review RH-050: HR_ADMIN_ROLES removed
     public ResponseEntity<HolidayResponseDto> create(
             @Valid @RequestBody HolidayCreateDto dto, Authentication auth) {
         return ResponseEntity.status(HttpStatus.CREATED)
@@ -56,7 +56,7 @@ public class HolidayController {
 
     /** PATCH /api/hr/admin/holidays/{id} */
     @PatchMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('UPDATE_HOLIDAY', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('UPDATE_HOLIDAY')")   // review RH-050: HR_ADMIN_ROLES removed
     public ResponseEntity<HolidayResponseDto> update(
             @PathVariable Long id,
             @Valid @RequestBody HolidayCreateDto dto,
@@ -66,7 +66,7 @@ public class HolidayController {
 
     /** DELETE /api/hr/admin/holidays/{id} — soft delete */
     @DeleteMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('DELETE_HOLIDAY', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('DELETE_HOLIDAY')")   // review RH-050: HR_ADMIN_ROLES removed
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable Long id, Authentication auth) {
         holidayService.delete(id, auth);

@@ -1,6 +1,7 @@
 package com.daf360.rh.service;
 
 import com.daf360.rh.common.PermissionCatalog;
+import com.daf360.rh.common.PermissionDescriptions;
 import com.daf360.rh.domain.PaysScopeMode;
 import com.daf360.rh.domain.Role;
 import com.daf360.rh.dto.admin.CreateRoleRequest;
@@ -116,6 +117,27 @@ public class RoleService {
             dto.setUserCount(userCounts.getOrDefault(r.getId(), 0));
             return dto;
         }).toList();
+    }
+
+    /**
+     * Light role list for the pickers (review RH-050): id, names and user count — no
+     * permissions, no country scope. Sorted by French name.
+     */
+    @Transactional(readOnly = true)
+    public List<com.daf360.rh.dto.admin.RoleOptionDto> listRoleOptions() {
+        Map<Long, Integer> userCounts = new HashMap<>();
+        jdbc.query(
+                "SELECT role_id, COUNT(*) AS cnt FROM Users " +
+                "WHERE (isActive = 1 OR isActive IS NULL) GROUP BY role_id",
+                (RowCallbackHandler) rs ->
+                        userCounts.put(rs.getLong("role_id"), rs.getInt("cnt")));
+        return roleRepo.findAll().stream()
+                .sorted(java.util.Comparator.comparing(Role::getFrenchName,
+                        java.util.Comparator.nullsLast(String.CASE_INSENSITIVE_ORDER)))
+                .map(r -> new com.daf360.rh.dto.admin.RoleOptionDto(
+                        r.getId(), r.getFrenchName(), r.getEnglishName(),
+                        userCounts.getOrDefault(r.getId(), 0)))
+                .toList();
     }
 
     @Transactional(readOnly = true)
@@ -430,10 +452,14 @@ public class RoleService {
                 .map(group -> PermissionGroupResponse.builder()
                         .groupName(group.label())
                         .permissions(group.codes().stream()
-                                .map(code -> PermissionCodeResponse.builder()
-                                        .code(code)
-                                        .label(code)
-                                        .build())
+                                .map(code -> {
+                                    PermissionDescriptions.Info info = PermissionDescriptions.of(code);
+                                    return PermissionCodeResponse.builder()
+                                            .code(code)
+                                            .label(info.label())
+                                            .description(info.description())
+                                            .build();
+                                })
                                 .toList())
                         .build())
                 .toList();

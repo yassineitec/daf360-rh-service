@@ -41,8 +41,13 @@ public class ParametrageHSController {
         return ResponseEntity.ok(dto);
     }
 
+    /**
+     * Writes need UPDATE_PAYS (review RH-050). They accepted GET_PAYS — a READ code — plus the
+     * two role-administration codes. The service refuses an entity outside the caller's
+     * perimeter.
+     */
     @PostMapping("/api/hr/config/hs")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES','ADMIN_ROLES','GET_PAYS')")
+    @PreAuthorize("hasAuthority('UPDATE_PAYS')")
     public ResponseEntity<ParametrageHSDto> create(
             @Valid @RequestBody CreateParametrageHSRequest req,
             Authentication auth) {
@@ -52,7 +57,7 @@ public class ParametrageHSController {
     }
 
     @PutMapping("/api/hr/config/hs/{id}")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES','ADMIN_ROLES','GET_PAYS')")
+    @PreAuthorize("hasAuthority('UPDATE_PAYS')")
     public ResponseEntity<ParametrageHSDto> update(
             @PathVariable Long id,
             @Valid @RequestBody CreateParametrageHSRequest req) {
@@ -60,7 +65,7 @@ public class ParametrageHSController {
     }
 
     @DeleteMapping("/api/hr/config/hs/{id}")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES','ADMIN_ROLES','GET_PAYS')")
+    @PreAuthorize("hasAuthority('UPDATE_PAYS')")
     public ResponseEntity<Void> deactivate(@PathVariable Long id) {
         service.deactivate(id);
         return ResponseEntity.noContent().build();

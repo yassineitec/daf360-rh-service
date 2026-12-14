@@ -713,29 +713,60 @@ public class CandidateService {
     }
 
     /**
-     * GET /candidates/{id} with the V132 rule: full record for HR_ONBOARDING / IT_PROVISIONING,
-     * a reduced one for an interviewer who holds neither — what they need to prepare and judge
-     * an interview, without the budget, the identity documents or the IT dossier.
+     * GET /candidates/{id}: full record for HR_ONBOARDING / IT_PROVISIONING; the record without
+     * salaries / IT file for the other codes of the page (review RH-009); a reduced one for an
+     * interviewer who holds none — what they need to prepare and judge an interview.
      */
     @Transactional(readOnly = true)
     public CandidateResponse getCandidateForViewer(Long id) {
+        Candidate candidate = findOrThrow(id);
+        // Review RH-008: « Reprendre une candidature archivée » of the creation wizard copies
+        // the whole archived record (salary claim and CV included). A creator holding only
+        // CREATE_CANDIDATE may read an ARCHIVED candidature of their entities — nothing else.
+        if (!interviewAccess.hasFullRecordAccess()
+                && interviewAccess.has(com.daf360.rh.common.PermissionCatalog.CREATE_CANDIDATE)
+                && candidate.getStatus() == CandidateStatus.ARCHIVED
+                && inPaysScope(candidate.getPaysId())) {
+            CandidateResponse copy = toFullResponse(candidate);
+            copy.setItProvisioning(null);
+            return copy;
+        }
         interviewAccess.requireCandidateRead(id);
-        CandidateResponse response = toFullResponse(findOrThrow(id));
-        if (!interviewAccess.hasFullRecordAccess()) {
+        CandidateResponse response = toFullResponse(candidate);
+        if (interviewAccess.hasFullRecordAccess()) return response;
+        if (interviewAccess.isDetailReader()) {
+            // Review RH-009: the other codes of the page read the record of their entities
+            // (like the board) — without the salaries (rule pending, RH-009 line 20) or the IT
+            // file. Not the interviewer view: they see the page as RH does.
+            if (!inPaysScope(candidate.getPaysId()) && !interviewAccess.isInterviewerOf(id)) {
+                throw new org.springframework.security.access.AccessDeniedException("Accès refusé à ce candidat");
+            }
             response.setSalaireNetRh(null);
             response.setSalaireNetCandidat(null);
             response.setItProvisioning(null);
-            response.setCvPath(null);
-            response.setInterviewerView(true);
+            return response;
         }
+        // A panel member without any code of the page: the reduced interviewer record (V132).
+        response.setSalaireNetRh(null);
+        response.setSalaireNetCandidat(null);
+        response.setItProvisioning(null);
+        response.setCvPath(null);
+        response.setInterviewerView(true);
         return response;
+    }
+
+    /** The candidature's entity is one of the caller's (or the caller sees every entity). */
+    private boolean inPaysScope(Long paysId) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered() || (paysId != null && scope.paysIds().contains(paysId));
     }
 
     @Transactional(readOnly = true)
     public com.daf360.rh.dto.candidate.CandidateAccessDto accessOf(Long id) {
         findOrThrow(id);
+        // fullAccess = « opens the page as RH » — every code of the page since review RH-009.
         return new com.daf360.rh.dto.candidate.CandidateAccessDto(
-                interviewAccess.hasFullRecordAccess(), interviewAccess.isInterviewerOf(id));
+                interviewAccess.isDetailReader(), interviewAccess.isInterviewerOf(id));
     }
 
     @Transactional(readOnly = true)

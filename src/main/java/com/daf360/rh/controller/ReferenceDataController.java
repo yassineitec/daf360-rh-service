@@ -104,7 +104,7 @@ public class ReferenceDataController {
      * A null/absent body clears the default.
      */
     @PutMapping("/grades/{id}/notice-period")
-    @PreAuthorize("hasAnyAuthority('ADMIN_LISTS', 'ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")   // review RH-050: ADMIN_ROLES removed
     public RefDataItemDto setGradeNoticePeriod(@PathVariable Long id,
                                               @RequestBody UpdateGradeNoticePeriodRequest req) {
         return refService.setGradeNoticePeriod(id, req.getNoticePeriodDays());
@@ -322,14 +322,18 @@ public class ReferenceDataController {
     /**
      * Sets an entity's zone. Blank clears it (and disables its automation).
      *
-     * ADMIN_REGIMES as well as ADMIN_LISTS: the setting is edited from the regimes admin
-     * page, and whoever configures an entity's hours must be able to configure the clock
-     * those hours are read in.
+     * ADMIN_REGIMES only (review RH-050 — ADMIN_LISTS removed): the setting is edited from the
+     * regimes admin page, and whoever configures an entity's hours configures the clock those
+     * hours are read in. The entity must be in the caller's perimeter (it was not checked:
+     * another entity's zone could be changed by its id).
      */
     @PutMapping("/pays/{id}/timezone")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")
     public ResponseEntity<Void> updatePaysTimezone(@PathVariable Long id,
                                                    @RequestBody UpdatePaysTimezoneRequest req) {
+        if (!tenantService.getPaysScope().unfiltered() && !tenantService.allows(id)) {
+            throw new org.springframework.security.access.AccessDeniedException("Entité hors de votre périmètre");
+        }
         paysTimezoneService.setTimezone(id, req.getTimezone());
         return ResponseEntity.noContent().build();
     }
@@ -387,7 +391,7 @@ public class ReferenceDataController {
 
     /** Entities worth configuring — those with employees, or with configuration already. */
     @GetMapping("/pays/scheduling")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS', 'GET_PAYS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS, GET_PAYS removed
     public List<PaysSchedulingDto> getPaysScheduling() {
         return paysSchedulingService.list();
     }
@@ -400,7 +404,7 @@ public class ReferenceDataController {
      * settings are edited from the same administration screen.
      */
     @PutMapping("/pays/{id}/scheduling")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS removed
     public PaysSchedulingDto updatePaysScheduling(@PathVariable Long id,
                                                   @Valid @RequestBody UpdatePaysSchedulingRequest req,
                                                   Authentication auth) {
@@ -412,37 +416,5 @@ public class ReferenceDataController {
         if (auth == null || auth.getPrincipal() == null) return null;
         try { return Long.valueOf(auth.getPrincipal().toString()); }
         catch (NumberFormatException e) { return null; }
-    }
-
-    // ── Diagnostic (remove after debug) ──────────────────────────────────────
-
-    @GetMapping("/debug")
-    public Map<String, Object> debug(@RequestParam(defaultValue = "178") Long paysId) {
-        Map<String, Object> result = new LinkedHashMap<>();
-
-        // 1. Does this pays exist?
-        result.put("pays_" + paysId, jdbc.queryForList(
-                "SELECT id, french_label, iso_code, deleted FROM [dbo].[pays] WHERE id = ?", paysId));
-
-        // 2. All active pays in the table
-        result.put("all_active_pays", jdbc.queryForList(
-                "SELECT id, french_label, iso_code FROM [dbo].[pays] WHERE deleted = 0 ORDER BY id"));
-
-        // 3. Row counts per table for this paysId
-        result.put("grades_count",      jdbc.queryForObject("SELECT COUNT(*) FROM [dbo].[grades]      WHERE pays_id = ? AND is_active = 1", Long.class, paysId));
-        result.put("disciplines_count", jdbc.queryForObject("SELECT COUNT(*) FROM [dbo].[disciplines]  WHERE pays_id = ? AND is_active = 1", Long.class, paysId));
-        result.put("departments_count", jdbc.queryForObject("SELECT COUNT(*) FROM [dbo].[departments]  WHERE pays_id = ? AND is_active = 1", Long.class, paysId));
-        result.put("nationalities_count", jdbc.queryForObject("SELECT COUNT(*) FROM [dbo].[nationalities] WHERE is_active = 1", Long.class));
-
-        // 4. Which paysIds actually have data
-        result.put("grades_pays_ids",      jdbc.queryForList("SELECT DISTINCT pays_id FROM [dbo].[grades]      ORDER BY pays_id", Long.class));
-        result.put("disciplines_pays_ids", jdbc.queryForList("SELECT DISTINCT pays_id FROM [dbo].[disciplines]  ORDER BY pays_id", Long.class));
-        result.put("departments_pays_ids", jdbc.queryForList("SELECT DISTINCT pays_id FROM [dbo].[departments]  ORDER BY pays_id", Long.class));
-
-        // 5. Flyway migration status for V23
-        result.put("flyway_v23", jdbc.queryForList(
-                "SELECT version, description, success, installed_on FROM [dbo].[flyway_schema_history] WHERE version LIKE '23%' ORDER BY installed_rank"));
-
-        return result;
     }
 }

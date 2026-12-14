@@ -6,6 +6,7 @@ import com.daf360.rh.dto.offboarding.SaveCatalogTaskDto;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.OffboardingTaskCatalogRepository;
+import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -21,6 +22,7 @@ import java.util.stream.Collectors;
 public class OffboardingCatalogService {
 
     private final OffboardingTaskCatalogRepository repo;
+    private final TenantService tenantService;
 
     /** Optional so a hand-built service (tests) still works; the app always has it. */
     @Autowired(required = false)
@@ -31,6 +33,7 @@ public class OffboardingCatalogService {
 
     @Transactional(readOnly = true)
     public List<OffboardingTaskCatalogDto> list(Long paysId, String contractType) {
+        requireInScope(paysId);
         List<OffboardingTaskCatalog> tasks = (contractType != null && !contractType.isBlank())
             ? repo.findByPaysIdAndContractTypeOrderByOrderIndexAsc(paysId, contractType)
             : repo.findByPaysIdOrderByContractTypeAscOrderIndexAsc(paysId);
@@ -38,6 +41,7 @@ public class OffboardingCatalogService {
     }
 
     public OffboardingTaskCatalogDto create(SaveCatalogTaskDto dto) {
+        requireInScope(dto.getPaysId());
         if (repo.existsByPaysIdAndContractTypeAndTaskCode(
                 dto.getPaysId(), dto.getContractType(), dto.getTaskCode())) {
             throw new AppException(ErrorCode.ALREADY_EXISTS,
@@ -64,6 +68,7 @@ public class OffboardingCatalogService {
 
     public OffboardingTaskCatalogDto update(Long id, SaveCatalogTaskDto dto) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        requireInScope(task.getPaysId());
         java.util.Map<String, String> before = snapshot(task);
         if (repo.existsByPaysIdAndContractTypeAndTaskCodeAndIdNot(
                 dto.getPaysId(), dto.getContractType(), dto.getTaskCode(), id)) {
@@ -84,6 +89,7 @@ public class OffboardingCatalogService {
 
     public OffboardingTaskCatalogDto toggleActive(Long id) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        requireInScope(task.getPaysId());
         java.util.Map<String, String> before = snapshot(task);
         task.setIsActive(!Boolean.TRUE.equals(task.getIsActive()));
         OffboardingTaskCatalog saved = repo.save(task);
@@ -94,6 +100,7 @@ public class OffboardingCatalogService {
 
     public void delete(Long id) {
         OffboardingTaskCatalog task = findOrThrow(id);
+        requireInScope(task.getPaysId());
         java.util.Map<String, String> before = snapshot(task);
         task.setIsActive(false);
         OffboardingTaskCatalog saved = repo.save(task);
@@ -140,6 +147,19 @@ public class OffboardingCatalogService {
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(OffboardingCatalogService.class)
                     .warn("Catalog task {} activity not logged: {}", id, e.getMessage());
+        }
+    }
+
+    /**
+     * Review RH-050: the catalogue of an entity is read and written only by a holder whose
+     * role covers it — the paysId of the request and the task opened by its id were not
+     * checked (403 otherwise).
+     */
+    public void requireInScope(Long paysId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                "Entité hors de votre périmètre");
         }
     }
 

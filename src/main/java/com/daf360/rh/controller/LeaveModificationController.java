@@ -134,9 +134,15 @@ public class LeaveModificationController {
         return envelope(service.hrQueue(paysId, PageRequest.of(page, size, sortOf(sort, dir)), lang));
     }
 
-    /** Badge counts for both queues in one call. */
+    /**
+     * Badge counts for both queues in one call.
+     *
+     * The two stage codes only (review RH-034/035): any signed-in user obtained the HR totals
+     * of their whole country perimeter. The service also zeroes the three HR figures for a
+     * caller without RESPOND_MODIFICATION_HR.
+     */
     @GetMapping("/counts")
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAuthority('RESPOND_MODIFICATION_MANAGER') or hasAuthority('RESPOND_MODIFICATION_HR')")
     public Map<String, Long> counts(@RequestParam(required = false) java.util.List<Long> paysId,
                                     Authentication auth) {
         return service.counts(actorId(auth), paysId);

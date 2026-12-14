@@ -1,6 +1,7 @@
 package com.daf360.rh.controller;
 
 import com.daf360.rh.dto.admin.CreateRoleRequest;
+import com.daf360.rh.dto.admin.RoleOptionDto;
 import com.daf360.rh.dto.admin.RoleResponseDto;
 import com.daf360.rh.dto.admin.RoleUserItem;
 import com.daf360.rh.dto.admin.UpdatePermissionsDto;
@@ -24,23 +25,41 @@ public class RoleController {
 
     private final RoleService roleService;
 
-    /** GET /api/hr/admin/roles — list all roles with their current permissions */
+    /**
+     * GET /api/hr/admin/roles — list all roles with their current permissions.
+     * Review RH-050: ADMIN_ROLES added to the reads — it could edit roles but not list them.
+     */
     @GetMapping
-    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<List<RoleResponseDto>> list() {
         return ResponseEntity.ok(roleService.listRoles());
     }
 
+    /**
+     * GET /api/hr/admin/roles/options — id + names (+ user count) of every role, for the role
+     * PICKERS of other admin screens (review RH-050): régimes › Assignation rôles
+     * (ADMIN_REGIMES), validateur offboarding (RH_MANAGE_OFFBOARDING), rôles approbateurs des
+     * types de congé (CREATE_ABSENCE_TYPE), rôle d'un nouveau compte (CREATE_USER) and the
+     * Rôle column of the account register (GET_USERS). They read the full list above before,
+     * which needs a role-administration code: their picker stayed empty.
+     */
+    @GetMapping("/options")
+    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES', 'ADMIN_REGIMES', " +
+                  "'RH_MANAGE_OFFBOARDING', 'CREATE_ABSENCE_TYPE', 'CREATE_USER', 'GET_USERS')")
+    public ResponseEntity<List<RoleOptionDto>> options() {
+        return ResponseEntity.ok(roleService.listRoleOptions());
+    }
+
     /** GET /api/hr/admin/roles/{id} */
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<RoleResponseDto> get(@PathVariable Long id) {
         return ResponseEntity.ok(roleService.getRole(id));
     }
 
     /** GET /api/hr/admin/roles/{id}/permissions */
     @GetMapping("/{id}/permissions")
-    @PreAuthorize("hasAnyAuthority('GET_PERMISSIONS', 'GET_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_PERMISSIONS', 'GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<List<String>> permissions(@PathVariable Long id) {
         return ResponseEntity.ok(roleService.getPermissions(id));
     }
@@ -61,7 +80,7 @@ public class RoleController {
 
     /** GET /api/hr/admin/roles/allowed-permissions — returns the full allowed set */
     @GetMapping("/allowed-permissions")
-    @PreAuthorize("hasAnyAuthority('GET_PERMISSIONS', 'GET_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_PERMISSIONS', 'GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<Set<String>> allowedPermissions() {
         return ResponseEntity.ok(RoleService.ALLOWED_PERMISSIONS);
     }
@@ -120,7 +139,7 @@ public class RoleController {
      * pays_id. Meaningless when the role has showAll = true (it then sees everything).
      */
     @GetMapping("/{id}/pays-scope")
-    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<List<Long>> paysScope(@PathVariable Long id) {
         return ResponseEntity.ok(roleService.getPaysScope(id));
     }
@@ -141,9 +160,12 @@ public class RoleController {
 
     // ── User management ───────────────────────────────────────────────────────
 
-    /** GET /api/hr/admin/roles/{id}/users — list users assigned to this role */
+    /**
+     * GET /api/hr/admin/roles/{id}/users — list users assigned to this role.
+     * GET_ROLES added (review RH-050): knowing who holds a role is reading the role.
+     */
     @GetMapping("/{id}/users")
-    @PreAuthorize("hasAnyAuthority('ADMIN_ROLES', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAnyAuthority('GET_ROLES', 'ADMIN_ROLES', 'HR_ADMIN_ROLES')")
     public ResponseEntity<List<RoleUserItem>> listUsers(@PathVariable Long id) {
         return ResponseEntity.ok(roleService.listRoleUsers(id));
     }

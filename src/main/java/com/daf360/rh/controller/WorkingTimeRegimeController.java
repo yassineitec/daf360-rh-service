@@ -59,7 +59,7 @@ public class WorkingTimeRegimeController {
 
     /** POST /api/hr/regimes — ADMIN_REGIMES added: the Régimes admin screen creates with it. */
     @PostMapping("/api/hr/regimes")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'HR_CREATE_PROFILE', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: only the Régimes screen creates regimes
     public ResponseEntity<WorkingTimeRegimeResponseDto> create(
             @Valid @RequestBody WorkingTimeRegimeCreateDto dto,
             Authentication auth) {
@@ -69,7 +69,7 @@ public class WorkingTimeRegimeController {
 
     /** PATCH /api/hr/regimes/{id} */
     @PatchMapping("/api/hr/regimes/{id}")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'HR_UPDATE_PROFILE', 'HR_ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: HR_UPDATE_PROFILE, HR_ADMIN_ROLES removed
     public ResponseEntity<WorkingTimeRegimeResponseDto> update(
             @PathVariable Long id,
             @RequestBody WorkingTimeRegimeCreateDto dto,   // no @Valid — partial PATCH, paysId/code optional
@@ -209,7 +209,8 @@ public class WorkingTimeRegimeController {
 
     /** GET /api/hr/profiles/{id}/regime/assignments — personal assignments in force or scheduled. */
     @GetMapping("/api/hr/profiles/{id}/regime/assignments")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES','HR_UPDATE_PROFILE')")
+    // Review RH-002: the personal regimes are shown to every reader of the Emploi tab.
+    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES','HR_UPDATE_PROFILE') or @profileAccess.canReadPersonal(#id, authentication)")
     public ResponseEntity<List<EmployeeRegimeAssignmentDto>> listAssignments(@PathVariable Long id) {
         return ResponseEntity.ok(regimeService.listEmployeeAssignments(id));
     }

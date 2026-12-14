@@ -36,11 +36,12 @@ import java.util.Optional;
  *
  * <p>Replaces the phase-A diagnostic controller, whose two read endpoints are folded in below.
  *
- * <p>Gated on {@code ADMIN_SHAREPOINT} (V86), with {@code ADMIN_ROLES}/{@code HR_ADMIN_ROLES}
- * still accepted. The overlap is deliberate rather than lazy: applying V86 and deploying this
- * code are two separate manual steps, and whichever happens first must not lock an
- * administrator out of the tab. It also keeps the phase-A endpoints reachable for whoever was
- * already using them.
+ * <p>Gated on {@code ADMIN_SHAREPOINT} (V86) alone. {@code ADMIN_ROLES}/{@code HR_ADMIN_ROLES}
+ * were accepted too during the V86 roll-out; permissions review RH-050 removed them (role
+ * administration is not SharePoint administration) — the migration gives ADMIN_SHAREPOINT to
+ * the roles that relied on them. The same review holds the per-country endpoints (document
+ * types, paths, the employee table, one employee's folder / diagnosis) to the caller's
+ * entities: 403 outside them, and the lists only show rows of those entities.
  */
 @RestController
 @RequestMapping("/api/hr/sharepoint")
@@ -48,7 +49,7 @@ import java.util.Optional;
 public class SharePointAdminController {
 
     private static final String ADMIN =
-            "hasAnyAuthority('ADMIN_SHAREPOINT','ADMIN_ROLES','HR_ADMIN_ROLES')";
+            "hasAuthority('ADMIN_SHAREPOINT')";
 
     /** Year folders listed for a diagnosis. Enough to see the shape, not the whole history. */
     private static final int YEAR_SAMPLE = 5;
@@ -61,6 +62,40 @@ public class SharePointAdminController {
     private final DocumentTypeService documentTypeService;
     private final com.daf360.rh.history.SharePointActivityLogger activityLogger;
     private final com.daf360.rh.history.SharePointActivityService activityService;
+    private final com.daf360.rh.security.TenantService tenantService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+
+    // ── Country scope (review RH-050) ─────────────────────────────────────────
+
+    private boolean inScope(Long paysId) {
+        return tenantService.getPaysScope().unfiltered() || tenantService.allows(paysId);
+    }
+
+    private void requirePays(Long paysId) {
+        if (!inScope(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException("Entité hors de votre périmètre");
+        }
+    }
+
+    /** Same, from the "paysId" of an activity snapshot (a row read by its id). */
+    private void requirePays(Map<String, String> snapshot) {
+        String raw = snapshot == null ? null : snapshot.get("paysId");
+        Long paysId = null;
+        try { paysId = raw == null ? null : Long.valueOf(raw); } catch (NumberFormatException ignored) { }
+        if (snapshot != null && snapshot.isEmpty()) return;   // unknown id: the service answers 404
+        requirePays(paysId);
+    }
+
+    private Long profilePays(Long profileId) {
+        List<Long> rows = jdbc.queryForList(
+                "SELECT pays_id FROM [dbo].[employee_profiles] WHERE id = ?", Long.class, profileId);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    private void requireProfile(Long profileId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        requirePays(profilePays(profileId));
+    }
 
     /** « Activité » of the SharePoint settings: paths and document types, newest first. */
     @GetMapping("/activity")
@@ -158,6 +193,7 @@ public class SharePointAdminController {
                         .map(k -> new KindDto(k.name(), k.isYearScoped(), true, k.name()))
                         .toList());
         if (paysId != null) {
+            requirePays(paysId);
             for (var t : documentTypeService.forPays(paysId)) {
                 // PHOTO exists in both vocabularies and shares one row in sharepoint_locations
                 // (the key is (pays_id, doc_kind)). Listing it twice would offer the same row
@@ -175,6 +211,7 @@ public class SharePointAdminController {
     @GetMapping("/document-types")
     @PreAuthorize(ADMIN)
     public ResponseEntity<List<DocumentTypeService.AdminRow>> documentTypes(@RequestParam Long paysId) {
+        requirePays(paysId);
         return ResponseEntity.ok(documentTypeService.listForAdmin(paysId));
     }
 
@@ -183,6 +220,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<List<String>> saveDocumentType(@RequestBody SaveDocumentTypeRequest req,
                                                          Authentication auth) {
+        requirePays(req.getPaysId());
         String typeCode = req.getCode() == null ? "" : req.getCode().trim().toUpperCase(java.util.Locale.ROOT);
         java.util.Map<String, String> typeBefore = activityLogger.docType(req.getPaysId(), typeCode);
         List<String> problems = documentTypeService.save(
@@ -209,6 +247,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<Void> deactivateDocumentType(@PathVariable Long id, Authentication auth) {
         java.util.Map<String, String> typeBefore = activityLogger.docTypeById(id);
+        requirePays(typeBefore);
         documentTypeService.deactivate(id, actorId(auth));
         activityLogger.log("DEACTIVATE_DOCUMENT_TYPE", com.daf360.rh.history.SharePointActivityLogger.DOC_TYPE,
                 typeBefore, activityLogger.docTypeById(id), actorId(auth));
@@ -261,6 +300,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<?> setRequired(@jakarta.validation.Valid @RequestBody SetRequiredRequest req,
                                             Authentication auth) {
+        requirePays(req.getPaysId());
         try {
             String reqCode = req.getCode() == null ? "" : req.getCode().trim().toUpperCase(java.util.Locale.ROOT);
             java.util.Map<String, String> reqBefore = activityLogger.docType(req.getPaysId(), reqCode);
@@ -298,6 +338,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<List<LocationDto>> locations() {
         return ResponseEntity.ok(locationService.listAll().stream()
+                .filter(r -> inScope(r.paysId()))
                 // kindCode, not docKind().name(): V87 fills this table with document-type codes
                 // that have no enum constant, and reporting those as UNKNOWN_KIND made 32 valid
                 // rows look broken. Validation routes on the code instead.
@@ -316,6 +357,7 @@ public class SharePointAdminController {
         // Code, not DocKind: a document type from document_types (V87) has no enum constant,
         // and rejecting it here is what used to make document paths uneditable in this tab.
         // The service validates the code against both vocabularies.
+        requirePays(request.getPaysId());
         java.util.Map<String, String> pathBefore = activityLogger.location(request.getPaysId(), request.getDocKind());
         List<String> problems = adminService.saveLocation(
                 request.getPaysId(), request.getDocKind(), request.getPathTemplate(), actorId(auth));
@@ -333,6 +375,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<Void> deleteLocation(@PathVariable Long id, Authentication auth) {
         java.util.Map<String, String> pathBefore = activityLogger.locationById(id);
+        requirePays(pathBefore);
         adminService.deleteLocation(id);
         java.util.Map<String, String> pathAfter = activityLogger.locationById(id);
         if (pathAfter.isEmpty()) {
@@ -387,7 +430,17 @@ public class SharePointAdminController {
         Optional<KindRef> kind = KindRef.parse(docKind);
         if (kind.isEmpty()) return ResponseEntity.badRequest().build();
 
+        // Review RH-050: the table listed the employees of every entity.
+        java.util.Set<Long> visible = new java.util.HashSet<>();
+        boolean all = tenantService.getPaysScope().unfiltered();
+        if (!all) {
+            jdbc.query("SELECT id, pays_id FROM [dbo].[employee_profiles]", (org.springframework.jdbc.core.RowCallbackHandler) rs -> {
+                long pays = rs.getLong("pays_id");
+                if (!rs.wasNull() && tenantService.allows(pays)) visible.add(rs.getLong("id"));
+            });
+        }
         return ResponseEntity.ok(adminService.employeeRows(kind.get()).stream()
+                .filter(r -> all || visible.contains(r.profileId()))
                 .map(r -> new EmployeeRowDto(r.profileId(), r.userId(), r.fullName(), r.paysIso(),
                         r.folderSegment(), r.source(), r.status(), r.resolvedAt(), r.lastError()))
                 .toList());
@@ -445,6 +498,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<String> pinFolder(@PathVariable Long profileId,
                                             @RequestBody PinFolderRequest request) {
+        requireProfile(profileId);
         Optional<KindRef> kind = KindRef.parse(request.getDocKind());
         if (kind.isEmpty()) {
             return ResponseEntity.badRequest().body("SHAREPOINT.TEMPLATE.UNKNOWN_KIND");
@@ -459,6 +513,7 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<Void> clearFolder(@PathVariable Long profileId,
                                             @RequestParam String docKind) {
+        requireProfile(profileId);
         Optional<KindRef> kind = KindRef.parse(docKind);
         if (kind.isEmpty()) return ResponseEntity.badRequest().build();
         adminService.clearFolder(profileId, kind.get());
@@ -482,6 +537,7 @@ public class SharePointAdminController {
             @RequestParam String docKind,
             @RequestParam(defaultValue = "false") boolean force) {
 
+        requireProfile(profileId);
         Optional<KindRef> kind = KindRef.parse(docKind);
         if (kind.isEmpty()) return ResponseEntity.badRequest().build();
 

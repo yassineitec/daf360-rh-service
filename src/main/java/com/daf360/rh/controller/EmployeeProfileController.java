@@ -134,7 +134,8 @@ public class EmployeeProfileController {
      * Required: HR_MANAGER
      */
     @PostMapping("/{id}/lifecycle")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ARCHIVE_PROFILE')")
+    // « Changer le statut » — review RH-002 adds HR_CREATE_PROFILE.
+    @PreAuthorize("hasAnyAuthority('HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE', 'HR_ARCHIVE_PROFILE')")
     public ResponseEntity<EmployeeProfileResponseDto> transition(
             @PathVariable Long id,
             @Valid @RequestBody LifecycleTransitionDto dto,
@@ -308,7 +309,10 @@ public class EmployeeProfileController {
      * Update Users table fields (fullName, roleId) for a given user.
      */
     @PatchMapping("/users/{userId}")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','ADMIN_ROLES','HR_ADMIN_ROLES')")
+    // Prénom / Nom of the dossier — review RH-002: HR_UPDATE_PROFILE; review RH-003 adds
+    // HR_CREATE_PROFILE, which the creation page sends right after POST /profiles (the name
+    // typed by a creator without HR_UPDATE_PROFILE used to be dropped silently).
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_CREATE_PROFILE')")
     public ResponseEntity<Void> updateUserFields(
             @PathVariable Long userId,
             @RequestBody Map<String, Object> body,
@@ -345,7 +349,12 @@ public class EmployeeProfileController {
      * Accepts: multipart/form-data with field "file"
      */
     @PostMapping(value = "/{id}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("@profileAccess.canUpdatePhoto(#id, authentication)")
+    // Review RH-002: no role-admin codes. HR_CREATE_PROFILE stays for the creation page (RH-003).
+    // The employee proposes a new picture through a CHANGEMENT_PHOTO request instead.
+    // Review RH-015: HR_ONBOARDING sends the photo right after /complete — on an onboarded
+    // profile of its own entities only (ProfileAccess.canUploadOnboardingFile).
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE')"
+            + " or @profileAccess.canUploadOnboardingFile(#id, authentication)")
     public ResponseEntity<EmployeeProfileResponseDto> uploadPhoto(
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file,

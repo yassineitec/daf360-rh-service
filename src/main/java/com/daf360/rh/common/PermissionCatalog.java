@@ -6,6 +6,7 @@ public final class PermissionCatalog {
     private PermissionCatalog() {}
 
     // ── Consultation ──────────────────────────────────────────────────────────
+    /** Opens the Accueil RH page (/rh/accueil) and its birthdays (2026-12-11, V151). */
     public static final String VIEW_DASHBOARD          = "VIEW_DASHBOARD";
     public static final String VIEW_CANDIDATES         = "VIEW_CANDIDATES";
     public static final String VIEW_WORKFLOW           = "VIEW_WORKFLOW";
@@ -118,6 +119,8 @@ public final class PermissionCatalog {
     public static final String RH_VIEW_PROFILES             = "RH_VIEW_PROFILES";
     public static final String RH_VIEW_PROFILE_SENSITIVE    = "RH_VIEW_PROFILE_SENSITIVE";
     public static final String RH_VIEW_EMPLOYEE_DOCUMENTS   = "RH_VIEW_EMPLOYEE_DOCUMENTS";
+    /** Valider / Refuser a filed piece of the Documents tab (permissions review RH-002, V144). */
+    public static final String RH_VALIDATE_EMPLOYEE_DOCUMENTS = "RH_VALIDATE_EMPLOYEE_DOCUMENTS";
 
     // ── Entretiens (V37) ──────────────────────────────────────────────────────
     public static final String RH_ADMIN_INTERVIEW_TYPES     = "RH_ADMIN_INTERVIEW_TYPES";
@@ -214,6 +217,21 @@ public final class PermissionCatalog {
      */
     public static final String ADMIN_VIEW_AS_ROLE      = "ADMIN_VIEW_AS_ROLE";
 
+    /**
+     * Permissions review RH-050: three /rh/admin cards that hung on HR_ADMIN_ROLES (the role
+     * administration code) or on the profile-edit codes get their own code.
+     * <ul>
+     *   <li>« Maquettes documents » — every /api/hr/admin/document-templates endpoint (they had
+     *       no permission check at all: any signed-in user could render a template with
+     *       another employee's salary in it);</li>
+     *   <li>« Assistant &amp; FAQ » — writing the help questions (HelpFaqService);</li>
+     *   <li>« Journal d'audit » — reading the RH audit timeline (AuditController).</li>
+     * </ul>
+     */
+    public static final String RH_ADMIN_DOCUMENT_TEMPLATES = "RH_ADMIN_DOCUMENT_TEMPLATES";
+    public static final String RH_ADMIN_HELP_FAQ           = "RH_ADMIN_HELP_FAQ";
+    public static final String RH_VIEW_AUDIT_LOG           = "RH_VIEW_AUDIT_LOG";
+
     // ── Module Payroll (must stay in sync with daf360-payroll-service PermissionCatalog) ─
     public static final String PAYROLL_RUN_SIMULATION              = "PAYROLL_RUN_SIMULATION";
     public static final String PAYROLL_VIEW_INDIVIDUAL             = "PAYROLL_VIEW_INDIVIDUAL";
@@ -260,6 +278,8 @@ public final class PermissionCatalog {
                                                      VIEW_AUDIT_LOG)),
         new PermGroup("Dossier salarié (lecture)",
                                              List.of(RH_VIEW_PROFILES, RH_VIEW_PROFILE_SENSITIVE, RH_VIEW_EMPLOYEE_DOCUMENTS)),
+        new PermGroup("Dossier salarié (documents)",
+                                             List.of(RH_VALIDATE_EMPLOYEE_DOCUMENTS)),
         new PermGroup("Module RH",           List.of(HR_CREATE_PROFILE, HR_UPDATE_PROFILE, HR_ARCHIVE_PROFILE, HR_ONBOARDING, CREATE_CANDIDATE, EDIT_CANDIDATE, ACCEPT_REJECT_CANDIDATE, RH_VIEW_RECRUITMENT_DEMAND, RH_CREATE_RECRUITMENT_DEMAND, RH_APPROVE_RECRUITMENT_DEMAND, RH_HIRE_CANDIDATE, APPROVE_HIRING_COST, RH_MANAGE_PAYSLIPS)),
         new PermGroup("Cycle de vie",        List.of(RH_VIEW_CONTRACTS, RH_CREATE_CONTRACT, RH_MANAGE_LIFECYCLE, RH_VALIDATE_TRIAL_PERIOD, RH_MANAGE_ALERTS, RH_MANAGE_OFFBOARDING, RH_VALIDATE_OFFBOARDING, RH_COMPLETE_OFFBOARDING_TASK, RH_CONDUCT_EXIT_INTERVIEW, RH_OFFBOARDING_STAGE_HANDOVER, RH_OFFBOARDING_STAGE_IT, RH_OFFBOARDING_STAGE_PAYROLL, RH_SUSPEND_PROFILE,
                                                      RH_REQUEST_CDI_CONVERSION, RH_VALIDATE_CDI_CONVERSION, RH_ARBITRATE_CDI_CONVERSION)),
@@ -271,7 +291,8 @@ public final class PermissionCatalog {
         new PermGroup("Missions",            List.of(RH_CREATE_MISSION, RH_MANAGE_MISSION_BILLETERIE)),
         new PermGroup("Temps de travail",    List.of(ADMIN_REGIMES, ADMIN_BREAKS)),
         new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_VIEW_IT_ASSETS, RH_MANAGE_IT_ASSETS)),
-        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE)),
+        new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE,
+                                                     RH_ADMIN_DOCUMENT_TEMPLATES, RH_ADMIN_HELP_FAQ, RH_VIEW_AUDIT_LOG)),
         new PermGroup("Module Payroll",      List.of(
             PAYROLL_RUN_SIMULATION, PAYROLL_VIEW_INDIVIDUAL,
             PAYROLL_APPROVE_PARAMSET, PAYROLL_APPROVE_PARAMSET_FAST_TRACK,

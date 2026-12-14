@@ -142,4 +142,12 @@ public interface AutorisationRepository extends JpaRepository<Autorisation, Long
            GROUP BY a.etatDemande
            """)
     List<Object[]> countByStateForUser(@Param("userId") Long userId);
+
+    /** The team's badge counts — same ids as /team (review RH-041). */
+    @Query("""
+           SELECT a.etatDemande, COUNT(a) FROM Autorisation a
+           WHERE  a.collaborateurId IN :employeeIds
+           GROUP BY a.etatDemande
+           """)
+    List<Object[]> countByStateForEmployees(@Param("employeeIds") List<Long> employeeIds);
 }

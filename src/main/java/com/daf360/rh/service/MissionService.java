@@ -1,5 +1,6 @@
 package com.daf360.rh.service;
 
+import com.daf360.rh.common.PermissionCatalog;
 import com.daf360.rh.domain.Mission;
 import com.daf360.rh.domain.MissionChangeRequest;
 import com.daf360.rh.domain.MissionExpense;
@@ -11,6 +12,7 @@ import com.daf360.rh.domain.enums.MissionStatus;
 import com.daf360.rh.dto.mission.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.history.HistorySupport;
 import com.daf360.rh.repository.MissionChangeRequestRepository;
 import com.daf360.rh.repository.MissionExpenseRepository;
 import com.daf360.rh.repository.MissionRepository;
@@ -19,6 +21,8 @@ import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -36,9 +40,10 @@ import java.util.stream.Collectors;
  * Two rules are enforced here and NOT by {@code @PreAuthorize}, because both need the row
  * (or the org chart) loaded and an annotation cannot do that:
  *
- *  - **who may plan for whom** — {@link #assertIsSubordinate}: the employee must be a
- *    descendant of the caller's role, in the caller's pays. Holding RH_CREATE_MISSION says
- *    you may plan missions, not that you may plan them for anyone in the company.
+ *  - **who may plan for whom** — {@link #assertInScope}: the employee must be an active
+ *    employee of a country the caller's role covers (its « Périmètre pays »), whatever
+ *    their role. Holding RH_CREATE_MISSION says you may plan missions, not that you may
+ *    plan them for countries outside your scope.
  *  - **whose mission this is** — {@link #assertIsOwnMission}: the self-service endpoints
  *    take no id from the client other than the mission's, so without this check any
  *    authenticated user could read or cancel someone else's trip.
@@ -64,40 +69,26 @@ public class MissionService {
     // ── Manager side ──────────────────────────────────────────────────────────
 
     /**
-     * The people the caller may plan a mission for: the holders of every role BELOW theirs
-     * in the org chart, restricted to their own pays.
+     * The people the caller may plan a mission for: every active employee of the countries
+     * their role covers (« Périmètre pays » — OWN / LIST / ALL, as the portal put it in the
+     * token), whatever their place in the org chart. The caller themselves is left out.
      *
-     * Same query as {@code UserSyncController.subordinatesForUser}, but anchored on the
-     * caller from the JWT instead of a {@code userId} path variable — that endpoint is an
-     * unauthenticated service-to-service one, and exposing it to a browser would let anyone
-     * enumerate any manager's team.
+     * NOT the role hierarchy (2026-12-03): the list used to hold only the holders of the
+     * roles below the caller's, so a planner saw the children roles' people and nobody else
+     * in their country. Who may plan is {@code RH_CREATE_MISSION}; for whom is the country scope.
      */
     @Transactional(readOnly = true)
     public List<MissionEligibleEmployeeDto> eligibleEmployees(Long callerId) {
         String sql = """
-                WITH descendants AS (
-                    SELECT r.id
-                    FROM Roles r
-                    WHERE r.parent_role_id = (SELECT cu.role_id FROM Users cu WHERE cu.id = ?)
-                      AND (r.deleted = 0 OR r.deleted IS NULL)
-                    UNION ALL
-                    SELECT c.id
-                    FROM Roles c
-                    JOIN descendants d ON c.parent_role_id = d.id
-                    WHERE (c.deleted = 0 OR c.deleted IS NULL)
-                )
                 SELECT u.id, u.fullName, COALESCE(u.email, u.username) AS email,
                        r.frenchName AS role_name, u.pays_id
                 FROM Users u
                 LEFT JOIN Roles r ON r.id = u.role_id
                 WHERE u.isActive = 1
                   AND u.is_employee = 1
-                  AND u.role_id IN (SELECT id FROM descendants)
                   AND u.id <> ?
-                  AND (
-                      u.pays_id = (SELECT cu2.pays_id FROM Users cu2 WHERE cu2.id = ?)
-                      OR (SELECT cu3.pays_id FROM Users cu3 WHERE cu3.id = ?) IS NULL
-                  )
+                """ + HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id") + """
+
                 ORDER BY u.fullName
                 """;
         return jdbcTemplate.query(sql, (rs, rn) -> new MissionEligibleEmployeeDto(
@@ -106,11 +97,11 @@ public class MissionService {
                 rs.getString("email"),
                 rs.getString("role_name"),
                 rs.getObject("pays_id", Long.class)
-        ), callerId, callerId, callerId, callerId);
+        ), callerId);
     }
 
     public MissionDto create(CreateMissionRequest req, Long callerId) {
-        assertIsSubordinate(callerId, req.getEmployeeUserId());
+        assertInScope(callerId, req.getEmployeeUserId());
         assertPeriod(req.getStartDate(), req.getEndDate());
         assertResponsable(req.getResponsableUserId(), req.getResponsableName());
         assertDestination(req.getScope(), req.getDestinationPaysId(), req.getCountryLabel());
@@ -192,7 +183,8 @@ public class MissionService {
      * meaningless.
      */
     public MissionDto saveExpenses(Long missionId, MissionExpenseDto dto, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_EXPENSES_LOCKED,
                     "Les frais ne sont plus modifiables (statut = " + mission.getStatus() + ")");
@@ -242,7 +234,8 @@ public class MissionService {
      * manager for a one-day shift would stall it. Every adjustment is traced.
      */
     public MissionDto adjustByHr(Long missionId, CreateMissionRequest req, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -273,7 +266,8 @@ public class MissionService {
 
     /** RH validates and hands the file to finance. Refused until the sheet exists. */
     public MissionDto validateByHr(Long missionId, String notes, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -296,7 +290,7 @@ public class MissionService {
 
     /** RH refuses the mission outright. Terminal — the manager re-plans if needed. */
     public MissionDto rejectByHr(Long missionId, String notes, Long callerId) {
-        Mission mission = load(missionId);
+        Mission mission = loadForDesk(missionId);
         if (mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'est plus en attente RH (statut = " + mission.getStatus() + ")");
@@ -477,7 +471,7 @@ public class MissionService {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette demande a déjà été traitée");
         }
-        Mission mission = load(request.getMissionId());
+        Mission mission = loadForDesk(request.getMissionId());
 
         if (Boolean.TRUE.equals(dto.getAccept())) {
             if (request.getRequestType() == MissionChangeRequestType.CANCELLATION) {
@@ -509,13 +503,42 @@ public class MissionService {
     // ── Shared read path ──────────────────────────────────────────────────────
 
     /**
-     * Detail view. Not gated on ownership: the three permissions that reach this endpoint
-     * (manager, RH, finance) are all legitimate readers of any mission they can see in
-     * their queue. The employee's own path goes through {@link #getForEmployee}.
+     * Detail view for the three desks. The employee's own path goes through {@link #getForEmployee}.
+     *
+     * Review RH-027 / RH-028: each desk reads what its queue shows, no more. A planner
+     * ({@code RH_CREATE_MISSION}) reads the missions they planned; billeterie and finance read
+     * the missions of their country scope. Before, any of the three codes read any mission of
+     * any country (fees, advance, hotel, tickets) by changing the id in the URL.
      */
     @Transactional(readOnly = true)
-    public MissionDto getById(Long missionId) {
-        return toDto(load(missionId), true);
+    public MissionDto getById(Long missionId, Long callerId) {
+        Mission mission = load(missionId);
+        boolean planner = hasAuthority(PermissionCatalog.RH_CREATE_MISSION)
+                && Objects.equals(mission.getCreatedBy(), callerId);
+        boolean desk = (hasAuthority(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
+                        || hasAuthority(FACT_APPROVE_MISSION_COST))
+                && inScope(mission);
+        if (!planner && !desk) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Cette mission n'est ni l'une des vôtres ni dans votre périmètre pays");
+        }
+        return toDto(mission, true);
+    }
+
+    /** Finance's code — not in this service's catalog (see PermissionCatalog « Missions »). */
+    private static final String FACT_APPROVE_MISSION_COST = "FACT_APPROVE_MISSION_COST";
+
+    /** The mission's country is one of the caller's (an unfiltered scope covers every country). */
+    private boolean inScope(Mission mission) {
+        var scope = tenantService.getPaysScope();
+        return scope.unfiltered()
+                || (mission.getPaysId() != null && scope.paysIds().contains(mission.getPaysId()));
+    }
+
+    private static boolean hasAuthority(String code) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !auth.isAuthenticated()) return false;
+        return auth.getAuthorities().stream().anyMatch(a -> code.equals(a.getAuthority()));
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
@@ -560,6 +583,31 @@ public class MissionService {
                         "Mission introuvable : id=" + id));
     }
 
+    /**
+     * Review RH-029: a billeterie action by id (price, adjust, validate, refuse, answer an ask)
+     * only on a mission of the caller's country scope. The queues were scoped, the actions
+     * were not — any mission of any country could be priced or sent to finance by its id.
+     */
+    private Mission loadForDesk(Long id) {
+        Mission mission = load(id);
+        if (!inScope(mission)) {
+            throw new AppException(ErrorCode.FORBIDDEN, "Cette mission est hors de votre périmètre pays");
+        }
+        return mission;
+    }
+
+    /**
+     * Review RH-029, four eyes: the billeterie does not price, adjust or validate a mission
+     * it travels on or planned itself — someone else on the desk does.
+     */
+    private void assertNotOwnMission(Mission mission, Long callerId) {
+        if (Objects.equals(mission.getEmployeeUserId(), callerId)
+                || Objects.equals(mission.getCreatedBy(), callerId)) {
+            throw new AppException(ErrorCode.FORBIDDEN,
+                    "Vous êtes le collaborateur ou le planificateur de cette mission : un autre agent de la billeterie doit la traiter");
+        }
+    }
+
     private void trace(Mission mission, MissionStatus from, MissionStatus to,
                        Long actorId, String notes) {
         historyRepo.save(MissionStatusHistory.builder()
@@ -574,16 +622,16 @@ public class MissionService {
     // ── Guards ────────────────────────────────────────────────────────────────
 
     /**
-     * The employee must be a role-descendant of the caller, in the caller's pays. Reuses
-     * {@link #eligibleEmployees} rather than a second query, so the picker the manager sees
+     * The employee must be an active employee of a country the caller's role covers. Reuses
+     * {@link #eligibleEmployees} rather than a second query, so the picker the planner sees
      * and the set the server accepts cannot drift apart.
      */
-    private void assertIsSubordinate(Long callerId, Long employeeUserId) {
+    private void assertInScope(Long callerId, Long employeeUserId) {
         boolean allowed = eligibleEmployees(callerId).stream()
                 .anyMatch(e -> Objects.equals(e.id(), employeeUserId));
         if (!allowed) {
             throw new AppException(ErrorCode.FORBIDDEN,
-                    "Cette personne ne fait pas partie de votre équipe");
+                    "Ce collaborateur est hors de votre périmètre pays");
         }
     }
 

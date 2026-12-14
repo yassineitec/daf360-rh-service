@@ -39,7 +39,7 @@ public class MissionController {
 
     // ── Manager ───────────────────────────────────────────────────────────────
 
-    /** The caller's own team — who they may plan a mission for, and pick as responsable. */
+    /** Every active employee of the caller's country scope — who they may plan a mission for, and pick as responsable. */
     @GetMapping("/eligible-employees")
     @PreAuthorize("hasAuthority('RH_CREATE_MISSION')")
     public List<MissionEligibleEmployeeDto> eligibleEmployees(Authentication auth) {
@@ -88,7 +88,10 @@ public class MissionController {
         return service.saveExpenses(id, request, actorId(auth));
     }
 
-    /** RH corrects the plan to what the agency could actually book. Traced. */
+    /**
+     * RH corrects the plan to what the agency could actually book. Traced. No screen calls it
+     * today; kept on purpose (review RH-029) with the billeterie rules: country scope + four eyes.
+     */
     @PutMapping("/{id}")
     @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
     public MissionDto adjust(@PathVariable Long id,
@@ -202,11 +205,14 @@ public class MissionController {
 
     // ── Shared ────────────────────────────────────────────────────────────────
 
-    /** Detail for any of the three desks. */
+    /**
+     * Detail for any of the three desks — the planner's own missions, billeterie and finance
+     * within their country scope (review RH-027, checked in {@link MissionService#getById}).
+     */
     @GetMapping("/{id}")
     @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_MANAGE_MISSION_BILLETERIE','FACT_APPROVE_MISSION_COST')")
-    public MissionDto detail(@PathVariable Long id) {
-        return service.getById(id);
+    public MissionDto detail(@PathVariable Long id, Authentication auth) {
+        return service.getById(id, actorId(auth));
     }
 
     /**

@@ -112,7 +112,7 @@ public class RecruitmentDemandService {
     }
 
     public RecruitmentDemandResponse review(Long id, ReviewRecruitmentDemandRequest request, Long actorUserId) {
-        RecruitmentDemand demand = findOrThrow(id);
+        RecruitmentDemand demand = findInScope(id);   // review RH-017
 
         if (demand.getStatut() != RecruitmentDemandStatus.EN_ATTENTE) {
             throw new AppException(ErrorCode.RECRUITMENT_DEMAND_ALREADY_REVIEWED);
@@ -208,9 +208,14 @@ public class RecruitmentDemandService {
                         Sort.by(Sort.Direction.DESC, "submittedAt"));
     }
 
+    /**
+     * Review RH-021: the demand page — VIEW | APPROVE | CREATE_CANDIDATE (the candidate wizard),
+     * or RH_CREATE_RECRUITMENT_DEMAND on one's own demand; in the caller's entities. Was
+     * VIEW | CREATE_CANDIDATE with no country check (an author could not open his own demand).
+     */
     @Transactional(readOnly = true)
-    public RecruitmentDemandResponse getById(Long id) {
-        return toResponse(findOrThrow(id));
+    public RecruitmentDemandResponse getById(Long id, org.springframework.security.core.Authentication auth) {
+        return toResponse(findReadable(id, auth, READ_ALL_WITH_WIZARD));
     }
 
     @Transactional(readOnly = true)
@@ -302,9 +307,8 @@ public class RecruitmentDemandService {
      * refused) and the other demands for the same post. Scoped like the demand itself.
      */
     @Transactional(readOnly = true)
-    public List<DemandHistoryEvent> history(Long demandId) {
-        RecruitmentDemand demand = findOrThrow(demandId);
-        checkPaysInScope(demand.getPaysId());
+    public List<DemandHistoryEvent> history(Long demandId, org.springframework.security.core.Authentication auth) {
+        RecruitmentDemand demand = findReadable(demandId, auth, READ_ALL);   // review RH-021
         String key = postKey(demand);
         List<RecruitmentDemand> samePost = demandRepo.findAllByPaysId(demand.getPaysId()).stream()
                 .filter(d -> key.equals(postKey(d)))
@@ -317,9 +321,8 @@ public class RecruitmentDemandService {
      * KPI row. Scoped like the demand itself.
      */
     @Transactional(readOnly = true)
-    public List<DemandCandidateDto> candidatesOf(Long demandId) {
-        RecruitmentDemand demand = findOrThrow(demandId);
-        checkPaysInScope(demand.getPaysId());
+    public List<DemandCandidateDto> candidatesOf(Long demandId, org.springframework.security.core.Authentication auth) {
+        RecruitmentDemand demand = findReadable(demandId, auth, READ_ALL);   // review RH-021
         boolean filled = DemandFillService.isFilled(demand);
         String sql = """
             SELECT c.id, c.first_name, c.last_name, c.gender, c.email_personal, c.status,
@@ -385,16 +388,19 @@ public class RecruitmentDemandService {
 
     /** RH closes the demand by hand; its candidatures still in recruitment are archived. */
     public RecruitmentDemandResponse close(Long id, String note, Long actorUserId) {
+        findInScope(id);   // review RH-021
         return toResponse(fillService.closeManually(id, note, actorUserId));
     }
 
     /** Reopens a closed demand that still has a post to fill. */
     public RecruitmentDemandResponse reopen(Long id, Long actorUserId) {
+        findInScope(id);   // review RH-021
         return toResponse(fillService.reopenManually(id, actorUserId));
     }
 
     /** Changes the number of posts — never below the posts already filled. */
     public RecruitmentDemandResponse changeHeadcount(Long id, int headcount, Long actorUserId) {
+        findInScope(id);   // review RH-021
         return toResponse(fillService.changeHeadcount(id, headcount, actorUserId));
     }
 
@@ -457,6 +463,49 @@ public class RecruitmentDemandService {
     }
 
     // ── Private helpers ────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-017 / RH-021: a demand acted on by its id must belong to one of the caller's
+     * entities — the list was scoped, the demand itself was not (another entity's demand could
+     * be approved, closed or reopened through its number).
+     */
+    private RecruitmentDemand findInScope(Long id) {
+        RecruitmentDemand demand = findOrThrow(id);
+        var scope = tenantService.getPaysScope();
+        if (!scope.unfiltered()
+                && (demand.getPaysId() == null || !scope.paysIds().contains(demand.getPaysId()))) {
+            throw new org.springframework.security.access.AccessDeniedException("Demande hors de votre périmètre");
+        }
+        return demand;
+    }
+
+    /** Codes that read every demand of the caller's entities (review RH-021). */
+    private static final java.util.Set<String> READ_ALL =
+            java.util.Set.of("RH_VIEW_RECRUITMENT_DEMAND", "RH_APPROVE_RECRUITMENT_DEMAND");
+    /** Same, plus the candidate creation wizard, which reads the picked demand (RH-008). */
+    private static final java.util.Set<String> READ_ALL_WITH_WIZARD =
+            java.util.Set.of("RH_VIEW_RECRUITMENT_DEMAND", "RH_APPROVE_RECRUITMENT_DEMAND", "CREATE_CANDIDATE");
+
+    /**
+     * Review RH-021: a demand of the caller's entities, read with one of {@code readAll}, or with
+     * RH_CREATE_RECRUITMENT_DEMAND when the caller raised it — a manager sees only his own
+     * demands (and their candidates), as his list (GET /mine) already did.
+     */
+    private RecruitmentDemand findReadable(Long id, org.springframework.security.core.Authentication auth,
+                                           java.util.Set<String> readAll) {
+        RecruitmentDemand demand = findInScope(id);
+        if (auth != null && auth.getAuthorities().stream().anyMatch(a -> readAll.contains(a.getAuthority()))) {
+            return demand;
+        }
+        boolean creator = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> "RH_CREATE_RECRUITMENT_DEMAND".equals(a.getAuthority()));
+        Long me = null;
+        if (auth != null && auth.getPrincipal() != null) {
+            try { me = Long.valueOf(auth.getPrincipal().toString()); } catch (NumberFormatException ignored) { }
+        }
+        if (creator && me != null && me.equals(demand.getCreatedByUserId())) return demand;
+        throw new org.springframework.security.access.AccessDeniedException("Demande réservée à son auteur");
+    }
 
     private RecruitmentDemand findOrThrow(Long id) {
         return demandRepo.findById(id)

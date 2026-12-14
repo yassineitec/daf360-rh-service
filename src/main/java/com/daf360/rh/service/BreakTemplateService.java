@@ -10,6 +10,7 @@ import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.BreakLegalRuleRepository;
 import com.daf360.rh.repository.BreakTemplateRepository;
+import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -25,17 +26,20 @@ public class BreakTemplateService {
 
     private final BreakTemplateRepository templateRepo;
     private final BreakLegalRuleRepository legalRuleRepo;
+    private final TenantService tenantService;
 
     // ── Break Templates ───────────────────────────────────────────────────────
 
     @Transactional(readOnly = true)
     public List<BreakTemplateDto> getTemplatesForRegime(Long regimeId) {
         return templateRepo.findByRegimeIdAndIsActiveTrueOrderBySortOrderAsc(regimeId)
-                .stream().map(this::toTemplateDto).collect(Collectors.toList());
+                .stream().filter(t -> inScope(t.getPaysId())).map(this::toTemplateDto).collect(Collectors.toList());
     }
 
     @Transactional(readOnly = true)
     public List<BreakTemplateDto> getTemplatesForPays(Long paysId) {
+        if (paysId == null || paysId == 0L) return List.of();   // the controller's « no entity » value
+        requireInScope(paysId);
         return templateRepo.findByPaysIdAndIsActiveTrueOrderBySortOrderAsc(paysId)
                 .stream().map(this::toTemplateDto).collect(Collectors.toList());
     }
@@ -44,6 +48,7 @@ public class BreakTemplateService {
         if (req.getPaysId() == null || req.getRegimeId() == null) {
             throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "paysId et regimeId sont obligatoires");
         }
+        requireInScope(req.getPaysId());
         if (!templateRepo.regimeBelongsToPays(req.getRegimeId(), req.getPaysId())) {
             throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
                     "Le régime sélectionné n'appartient pas à cette entité. "
@@ -69,6 +74,7 @@ public class BreakTemplateService {
     public void deleteTemplate(Long id) {
         BreakTemplate t = templateRepo.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "Template introuvable: " + id));
+        requireInScope(t.getPaysId());
         t.setIsActive(false);
         templateRepo.save(t);
     }
@@ -77,11 +83,13 @@ public class BreakTemplateService {
 
     @Transactional(readOnly = true)
     public List<BreakLegalRuleDto> getLegalRules(Long paysId) {
+        requireInScope(paysId);
         return legalRuleRepo.findByPaysIdAndIsActiveTrueOrderByMinWorkHoursAsc(paysId)
                 .stream().map(this::toRuleDto).collect(Collectors.toList());
     }
 
     public BreakLegalRuleDto createLegalRule(CreateBreakLegalRuleRequest req) {
+        requireInScope(req.getPaysId());
         if (req.getEffectiveFrom() == null) req.setEffectiveFrom(LocalDate.now());
         BreakLegalRule rule = BreakLegalRule.builder()
                 .paysId(req.getPaysId())
@@ -100,8 +108,24 @@ public class BreakTemplateService {
     public void deleteLegalRule(Long id) {
         BreakLegalRule r = legalRuleRepo.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "Règle introuvable: " + id));
+        requireInScope(r.getPaysId());
         r.setIsActive(false);
         legalRuleRepo.save(r);
+    }
+
+    // ── Country scope (review RH-050) ─────────────────────────────────────────
+    // An ADMIN_BREAKS holder read and wrote another entity's breaks by changing paysId (or
+    // the id in the URL). Every read / write is now held to the caller's entities (403).
+
+    private boolean inScope(Long paysId) {
+        return tenantService.getPaysScope().unfiltered() || tenantService.allows(paysId);
+    }
+
+    private void requireInScope(Long paysId) {
+        if (!inScope(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Entité hors de votre périmètre");
+        }
     }
 
     // ── Mappers ───────────────────────────────────────────────────────────────

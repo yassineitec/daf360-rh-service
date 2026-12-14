@@ -24,10 +24,21 @@ public class PipelineController {
     private final PipelineService pipelineService;
 
     /**
+     * Who may read the board, its list, KPIs, activity and objectives — review RH-004. They
+     * had no check at all: any logged-in user got every candidature with its salaries.
+     * = the codes of the « Candidats » page (VIEW_CANDIDATES, CREATE_CANDIDATE,
+     * RH_HIRE_CANDIDATE, HR_ONBOARDING). Review RH-010 removed EDIT_CANDIDATE, kept until then
+     * for « Pipeline RH », whose Candidat column now uses these same codes.
+     */
+    static final String BOARD_READERS =
+            "hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')";
+
+    /**
      * GET /api/hr/pipeline/stats
      * Global pipeline statistics: active candidates, average time-in-pipeline, urgent positions.
      */
     @GetMapping("/stats")
+    @PreAuthorize(BOARD_READERS)
     public ResponseEntity<PipelineStatsDto> getStats(
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(pipelineService.getStats(paysId));
@@ -39,6 +50,7 @@ public class PipelineController {
      * Stages: SCREENING, ENTRETIEN, OFFRE, RECRUTE, REJETE
      */
     @GetMapping("/kanban")
+    @PreAuthorize(BOARD_READERS)
     public ResponseEntity<List<KanbanColumnDto>> getKanban(
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(pipelineService.getKanban(paysId));
@@ -50,6 +62,7 @@ public class PipelineController {
      * stage: SCREENING | ENTRETIEN | OFFRE | RECRUTE | REJETE (omit for all active)
      */
     @GetMapping("/candidates")
+    @PreAuthorize(BOARD_READERS)
     public ResponseEntity<Page<KanbanCandidateDto>> getCandidates(
             @RequestParam(required = false) String stage,
             @RequestParam(required = false) String search,
@@ -78,9 +91,11 @@ public class PipelineController {
      * GET /api/hr/pipeline/archived
      * Every ARCHIVED candidature with why it was archived (V137) — the « Archivés » column of
      * the Pipeline RH board. Same read gate as the board's « Candidat » column.
+     * Review RH-006: the codes of the « Candidats » page (RH-004) — RH_HIRE_CANDIDATE opens the
+     * page so it reads the tab; EDIT_CANDIDATE no longer reaches it. Only this tab calls it.
      */
     @GetMapping("/archived")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','EDIT_CANDIDATE','CREATE_CANDIDATE','HR_ONBOARDING')")
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public ResponseEntity<List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto>> getArchived() {
         return ResponseEntity.ok(pipelineService.getArchived());
     }
@@ -99,6 +114,7 @@ public class PipelineController {
      * 20 most recent stage-change events sourced from the audit_log table.
      */
     @GetMapping("/activity")
+    @PreAuthorize(BOARD_READERS)
     public ResponseEntity<List<PipelineActivityDto>> getActivity(
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(pipelineService.getRecentActivity(paysId));
@@ -110,6 +126,7 @@ public class PipelineController {
      * actuals (HIRED candidates) for the last 6 months.
      */
     @GetMapping("/objectives")
+    @PreAuthorize(BOARD_READERS)
     public ResponseEntity<List<PipelineObjectiveDto>> getObjectives(
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(pipelineService.getObjectives(paysId));

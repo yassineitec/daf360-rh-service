@@ -58,6 +58,7 @@ public class OnboardingController {
     @GetMapping("/{candidateId}/historique")
     @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
     public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(@PathVariable Long candidateId) {
+        onboardingService.requireInScope(candidateId);   // review RH-015: the caller's entities only
         return onboardingActivityService.getActivity(candidateId);
     }
 

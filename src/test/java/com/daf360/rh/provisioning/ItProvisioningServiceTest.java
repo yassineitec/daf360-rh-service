@@ -37,7 +37,15 @@ class ItProvisioningServiceTest {
     @Mock com.daf360.rh.repository.ItAssetTypeRepository   assetTypeRepo;
     @Mock com.daf360.rh.notification.NotificationRoutingService notificationRoutingService;
 
+    @Mock com.daf360.rh.security.TenantService tenantService;
     @InjectMocks ItProvisioningService service;
+
+    /** Callers see every country unless a test says otherwise (country checks, permissions review RH-013 / RH-015). */
+    @org.junit.jupiter.api.BeforeEach
+    void allCountries() {
+        lenient().when(tenantService.getPaysScope())
+                .thenReturn(new com.daf360.rh.security.PaysScopeContext.Scope(true, java.util.Set.of()));
+    }
 
     private static final Long   IT_MANAGER_ID = 99L;
     private static final Long   PAYS_ID       = 1L;

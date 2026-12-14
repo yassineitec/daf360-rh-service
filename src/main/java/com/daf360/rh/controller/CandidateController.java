@@ -40,7 +40,10 @@ public class CandidateController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    // « Nouveau candidat » — review RH-004: CREATE_CANDIDATE, the code that shows the button
+    // (was HR_ONBOARDING: a CREATE_CANDIDATE-only user saw the button and got a 403). V145
+    // grants CREATE_CANDIDATE to the HR_ONBOARDING roles so nobody loses creation.
+    @PreAuthorize("hasPermission(null, 'CREATE_CANDIDATE')")
     public CandidateResponse create(@Valid @RequestBody CreateCandidateRequest request,
                                     Authentication auth) {
         return candidateService.createCandidate(request, actorId(auth));
@@ -67,6 +70,9 @@ public class CandidateController {
 
     /** KPI tiles for the /candidates dashboard (total + growth, avg delay, urgent positions). */
     @GetMapping("/stats/dashboard")
+    // Review RH-010: the KPI row of Pipeline RH — the Candidat column's codes. It had no check
+    // (any logged-in user got the counts).
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public CandidateDashboardStats dashboardStats(
             @RequestParam(required = false) java.util.List<Long> paysId) {
         return candidateService.getDashboardStats(paysId);
@@ -100,14 +106,17 @@ public class CandidateController {
         return candidateService.updateCandidate(id, request, actorId(auth));
     }
 
+    // « Valider la candidature » / « Mettre fin » — review RH-009: ACCEPT_REJECT_CANDIDATE, the
+    // code every screen shows the buttons with (was HR_ONBOARDING: 403 for the code holder,
+    // hidden buttons for HR_ONBOARDING). V146 grants it to the HR_ONBOARDING roles.
     @PostMapping("/{id}/accept")
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    @PreAuthorize("hasPermission(null, 'ACCEPT_REJECT_CANDIDATE')")
     public CandidateResponse accept(@PathVariable Long id, Authentication auth) {
         return candidateService.acceptCandidate(id, actorId(auth));
     }
 
     @PostMapping("/{id}/reject")
-    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    @PreAuthorize("hasPermission(null, 'ACCEPT_REJECT_CANDIDATE')")
     public CandidateResponse reject(@PathVariable Long id,
                                     @Valid @RequestBody RejectCandidateRequest request,
                                     Authentication auth) {
@@ -116,7 +125,10 @@ public class CandidateController {
 
     /** Upload CV (PDF / DOC / DOCX, max 10 MB). Replaces any previous file. */
     @PostMapping(value = "/{id}/cv", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasPermission(null, 'EDIT_CANDIDATE') or hasPermission(null, 'HR_ONBOARDING')")
+    // Review RH-004 adds CREATE_CANDIDATE: the creation form uploads the CV right after
+    // POST /candidates — without it a creator's CV was refused.
+    @PreAuthorize("hasPermission(null, 'EDIT_CANDIDATE') or hasPermission(null, 'HR_ONBOARDING')"
+            + " or hasPermission(null, 'CREATE_CANDIDATE')")
     public CandidateResponse uploadCv(@PathVariable Long id,
                                       @RequestParam("file") MultipartFile file,
                                       Authentication auth) {
@@ -243,7 +255,9 @@ public class CandidateController {
      * included); without them, the last 12 months. Status and search are filtered by the screen.
      */
     @GetMapping("/history")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','EDIT_CANDIDATE','CREATE_CANDIDATE','ADMIN_ROLES')")
+    // Review RH-005: the codes of the « Candidats » page (RH-004) — RH_HIRE_CANDIDATE opens
+    // the page so it reads the tab; EDIT_CANDIDATE / ADMIN_ROLES no longer reach it.
+    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public List<CandidateHistoryItem> getGlobalHistory(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
@@ -255,14 +269,21 @@ public class CandidateController {
      * drawer of /rh/candidates/list.
      */
     /** « Activité » panel of the candidate page — same sources, in the shared feed shape. */
+    // Review RH-009 adds the other codes of the candidate page (it shows both: step rail +
+    // « Activité »). HR_UPDATE_PROFILE / ADMIN_ROLES kept: other screens read them too.
     @GetMapping("/{id}/activite")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
+    @PreAuthorize(CANDIDATE_TRAIL_READERS)
     public List<com.daf360.rh.history.ProfileHistoryService.Entry> getActivity(@PathVariable Long id) {
         return candidateActivityService.getActivity(id);
     }
 
+    private static final String CANDIDATE_TRAIL_READERS =
+            "hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','RH_HIRE_CANDIDATE',"
+            + "'ACCEPT_REJECT_CANDIDATE','RH_MANAGE_INTERVIEWS','RH_VALIDATE_INTERVIEW','RH_VIEW_INTERVIEW_REPORTS',"
+            + "'HR_UPDATE_PROFILE','ADMIN_ROLES')";
+
     @GetMapping("/{id}/history")
-    @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','HR_UPDATE_PROFILE','ADMIN_ROLES')")
+    @PreAuthorize(CANDIDATE_TRAIL_READERS)
     public ResponseEntity<List<CandidateHistoryItem>> getHistory(@PathVariable Long id) {
         return ResponseEntity.ok(candidateHistoryService.history(id));
     }

@@ -7,6 +7,7 @@ import com.daf360.rh.dto.requests.RequestTypeResponseDto;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.RequestTypeCatalogRepository;
+import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -31,6 +32,7 @@ public class RequestTypeCatalogService {
     private final RequestTypeCatalogRepository typeRepo;
     private final AuditService                 auditService;
     private final JdbcTemplate                 jdbcTemplate;
+    private final TenantService                tenantService;
 
     // ── Seed ──────────────────────────────────────────────────────────────────
 
@@ -80,6 +82,7 @@ public class RequestTypeCatalogService {
     }
 
     public RequestTypeResponseDto create(RequestTypeCreateDto dto, Authentication auth) {
+        requireInScope(dto.getPaysId());
         if (typeRepo.existsByPaysIdAndTypeCode(dto.getPaysId(), dto.getTypeCode())) {
             throw new AppException(ErrorCode.ALREADY_EXISTS,
                     "Type " + dto.getTypeCode() + " exists for paysId=" + dto.getPaysId());
@@ -106,6 +109,7 @@ public class RequestTypeCatalogService {
 
     public RequestTypeResponseDto update(Long id, RequestTypeCreateDto dto, Authentication auth) {
         RequestTypeCatalog entity = findOrThrow(id);
+        requireInScope(entity.getPaysId());
         if (dto.getDisplayNameFr() != null) entity.setDisplayNameFr(dto.getDisplayNameFr());
         if (dto.getDisplayNameEn() != null) entity.setDisplayNameEn(dto.getDisplayNameEn());
         if (dto.getDescription() != null)   entity.setDescription(dto.getDescription());
@@ -120,6 +124,7 @@ public class RequestTypeCatalogService {
 
     public void deactivate(Long id, Authentication auth) {
         RequestTypeCatalog entity = findOrThrow(id);
+        requireInScope(entity.getPaysId());
         entity.setIsActive(false);
         entity.setUpdatedAt(LocalDateTime.now());
         typeRepo.save(entity);
@@ -127,6 +132,18 @@ public class RequestTypeCatalogService {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-050: a type is written only in one of the caller's entities — the paysId of
+     * the body and the type opened by its id were not checked (403 otherwise).
+     */
+    private void requireInScope(Long paysId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Type de demande hors de votre périmètre");
+        }
+    }
 
     RequestTypeCatalog findOrThrow(Long id) {
         return typeRepo.findById(id).orElseThrow(() ->

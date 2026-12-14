@@ -30,6 +30,7 @@ public class OffboardingCatalogController {
     @GetMapping("/activity")
     public List<com.daf360.rh.history.ProfileHistoryService.Entry> activity(
             @RequestParam Long paysId, @RequestParam(required = false) String contractType) {
+        catalogService.requireInScope(paysId);   // review RH-050
         return activityService.getActivity(paysId, contractType);
     }
 

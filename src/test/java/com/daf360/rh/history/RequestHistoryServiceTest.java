@@ -70,7 +70,8 @@ class RequestHistoryServiceTest {
         LeaveModificationRequestRepository modifications = mock(LeaveModificationRequestRepository.class);
         when(modifications.findByAbsenceIdOrderByCreatedAtDesc(any())).thenReturn(List.of());
         service = new RequestHistoryService(jdbc, support, tenant, leaves, autorisations,
-                mock(TeletravailRepository.class), modifications);
+                mock(TeletravailRepository.class), modifications,
+                mock(com.daf360.rh.service.LeaveApproverService.class));
     }
 
     private static ResultSet resultSet(Object[] r) throws SQLException {

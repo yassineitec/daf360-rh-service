@@ -26,11 +26,27 @@ import java.util.List;
 @RequiredArgsConstructor
 public class EmployeeDocumentController {
 
+    /**
+     * Uploading a piece. Review RH-002 put the dossier button on RH_VIEW_EMPLOYEE_DOCUMENTS |
+     * HR_ADMIN_ROLES; HR_CREATE_PROFILE and HR_UPDATE_PROFILE (the offboarding resignation
+     * letter, RH-024) still upload through this endpoint from their own screens and keep it
+     * until those pages are reviewed. Review RH-015: HR_ONBOARDING files the RIB chosen in the
+     * wizard right after /complete — type RIB, onboarded profile of its own entities only.
+     */
+    private static final String UPLOAD_AUTH =
+            "hasAnyAuthority('RH_VIEW_EMPLOYEE_DOCUMENTS', 'HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')"
+            + " or ('RIB'.equals(#documentType) and @profileAccess.canUploadOnboardingFile(#profileId, authentication))";
+
+    /** Correcting, withdrawing, restoring a piece, and the corbeille (review RH-002). */
     private static final String WRITE_AUTH =
-            "hasAnyAuthority('HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE', 'HR_ADMIN_ROLES', 'ADMIN_ROLES')";
+            "hasAnyAuthority('RH_VIEW_EMPLOYEE_DOCUMENTS', 'HR_ADMIN_ROLES')";
+
+    /** A piece's bytes and the SharePoint folder: the documents read code, or the employee (RH-002). */
+    private static final String FILES_AUTH =
+            "@profileAccess.canOpenDocumentFiles(#profileId, authentication)";
 
     /**
-     * Reading the dossier's documents: RH_VIEW_EMPLOYEE_DOCUMENTS or a profile write code, or
+     * Listing the dossier's documents: RH_VIEW_EMPLOYEE_DOCUMENTS or HR_UPDATE_PROFILE (RH-002), or
      * the employee themself (the shell's « Mes documents »). Used to be isAuthenticated().
      */
     private static final String READ_AUTH =
@@ -87,7 +103,7 @@ public class EmployeeDocumentController {
      * is absent — the locally-known documents must stay visible either way.
      */
     @GetMapping("/remote")
-    @PreAuthorize(READ_AUTH)
+    @PreAuthorize(FILES_AUTH)
     public ResponseEntity<List<EmployeeDocumentService.RemoteDocument>> listRemote(
             @PathVariable Long profileId,
             @RequestParam String type,
@@ -108,7 +124,7 @@ public class EmployeeDocumentController {
      * data that must not leak.
      */
     @GetMapping("/remote/download")
-    @PreAuthorize(READ_AUTH)
+    @PreAuthorize(FILES_AUTH)
     public ResponseEntity<Resource> downloadRemote(@PathVariable Long profileId,
                                                    @RequestParam String type,
                                                    @RequestParam String name,
@@ -140,7 +156,7 @@ public class EmployeeDocumentController {
      * an HR document list needs to warn about.
      */
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize(WRITE_AUTH)
+    @PreAuthorize(UPLOAD_AUTH)
     public ResponseEntity<DocumentUploadResponseDto> upload(
             @PathVariable Long profileId,
             @RequestParam("file") MultipartFile file,
@@ -163,7 +179,7 @@ public class EmployeeDocumentController {
      * RFC 5987-encoded because uploaded names carry accents.
      */
     @GetMapping("/{docId}/download")
-    @PreAuthorize(READ_AUTH)
+    @PreAuthorize(FILES_AUTH)
     public ResponseEntity<Resource> download(@PathVariable Long profileId,
                                              @PathVariable Long docId,
                                              Authentication auth) {
@@ -183,7 +199,7 @@ public class EmployeeDocumentController {
 
     /** Set document verification status (VERIFIED | REJECTED). */
     @PatchMapping("/{docId}/verify")
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'HR_ADMIN_ROLES', 'ADMIN_ROLES')")
+    @PreAuthorize("hasAuthority('RH_VALIDATE_EMPLOYEE_DOCUMENTS')")
     public ResponseEntity<DocumentUploadResponseDto> verify(
             @PathVariable Long profileId,
             @PathVariable Long docId,

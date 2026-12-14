@@ -119,6 +119,14 @@ public interface TeletravailRepository extends JpaRepository<Teletravail, Long> 
            """)
     List<Object[]> countByStateForManager(@Param("managerId") Long managerId);
 
+    /** The « Mon équipe » figures — same employees as {@link #findForEmployees} (review RH-045). */
+    @Query("""
+           SELECT t.etatDemande, COUNT(t) FROM Teletravail t
+           WHERE  t.collaborateurId IN :employeeIds
+           GROUP BY t.etatDemande
+           """)
+    List<Object[]> countByStateForEmployees(@Param("employeeIds") List<Long> employeeIds);
+
     @Query("""
            SELECT t.etatDemande, COUNT(t) FROM Teletravail t
            WHERE  (:scopeAll = 1 OR t.paysId IN :scopeIds)

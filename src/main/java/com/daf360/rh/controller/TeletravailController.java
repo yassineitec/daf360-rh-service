@@ -143,8 +143,9 @@ public class TeletravailController {
         return envelope(service.mine(actorId(auth), PageRequest.of(page, size, sortOf(sort, dir))), lang);
     }
 
+    /** Review RH-043: the queue is for deciding — same code as PUT /{id}/decision (GET_LEAVES dropped). */
     @GetMapping("/queue")
-    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
+    @PreAuthorize("hasAuthority('RESPONSE_LEAVE')")
     public Map<String, Object> queue(@RequestParam(required = false) DemandeEtat etat,
                                      @RequestParam(defaultValue = "0") int page,
                                      @RequestParam(defaultValue = "10") int size,
@@ -208,22 +209,33 @@ public class TeletravailController {
                         d.getMotifAnnulation(), d.getCreatedByNom())).toList());
     }
 
+    /**
+     * The four KPI figures of a queue. Each scope demands the code of the list it counts
+     * (permissions review): « mine » stays open to any signed-in user — it only counts the
+     * caller's own requests.
+     */
     @GetMapping("/counts")
     @PreAuthorize("isAuthenticated()")
     public Map<String, Long> counts(@RequestParam(defaultValue = "mine") String scope, @RequestParam(required = false) List<Long> paysId, Authentication auth) {
+        switch (scope) {
+            case "manager" -> requireAuthority(auth, "RESPONSE_LEAVE");      // RH-043, as GET /queue
+            case "team"    -> requireAuthority(auth, "GET_EMPLOYEES_LEAVES"); // RH-045, as GET /team
+            case "global"  -> requireAuthority(auth, "GET_GLOBAL_LEAVES");    // RH-046, as GET /global
+            default -> { }
+        }
         return service.counts(actorId(auth), scope, paysId);
     }
 
     // ═══ Administration — the per-entity rules ═══════════════════════════════
 
     @GetMapping("/admin/rules")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS', 'GET_PAYS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS, GET_PAYS removed
     public List<TeletravailRulesDto> rules() {
         return rulesAdmin.list();
     }
 
     @PutMapping("/admin/rules/{paysId}")
-    @PreAuthorize("hasAnyAuthority('ADMIN_REGIMES', 'ADMIN_LISTS')")
+    @PreAuthorize("hasAuthority('ADMIN_REGIMES')")   // review RH-050: ADMIN_LISTS removed
     public TeletravailRulesDto updateRules(@PathVariable Long paysId,
                                            @RequestBody TeletravailRulesDto body,
                                            Authentication auth) {
@@ -255,6 +267,12 @@ public class TeletravailController {
         } catch (NumberFormatException e) {
             throw new AccessDeniedException("Identité utilisateur illisible");
         }
+    }
+
+    private static void requireAuthority(Authentication auth, String code) {
+        boolean held = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> code.equals(a.getAuthority()));
+        if (!held) throw new AccessDeniedException("Permission " + code + " requise");
     }
 
     private boolean canSettle(Authentication auth) {

@@ -1,11 +1,9 @@
 package com.daf360.rh.service;
 
-import com.daf360.rh.domain.enums.CandidateStatus;
 import com.daf360.rh.domain.enums.LifecycleStatus;
 import com.daf360.rh.common.GenderNormalizer;
 import com.daf360.rh.common.PreviewResponse;
 import com.daf360.rh.dto.dashboard.*;
-import com.daf360.rh.repository.CandidateRepository;
 import com.daf360.rh.repository.EmployeeProfileRepository;
 import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
@@ -16,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 import java.sql.Date;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
-import java.time.temporal.IsoFields;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -151,7 +148,6 @@ public class DashboardService {
     private static final String DOCUMENTS_SECTION_KEY = "DOCUMENTS";
 
     private final EmployeeProfileRepository profileRepository;
-    private final CandidateRepository       candidateRepository;
     private final JdbcTemplate              jdbcTemplate;
     private final TenantService             tenantService;
     private final com.daf360.rh.service.document.DocumentTypeService documentTypeService;
@@ -648,11 +644,14 @@ public class DashboardService {
                         if (next.isBefore(today)) next = next.plusYears(1);
                         joursAvant = (int) ChronoUnit.DAYS.between(today, next);
                     }
+                    // Day and month only — never the year (review RH-030: the widget is open
+                    // to every user, and a full birth date is personal data).
                     return new AnniversaireDto(
                             rs.getLong("id"),
                             rs.getString("fullName"),
                             rs.getString("photo_url"),
-                            dob,
+                            dob != null ? dob.getMonthValue() : null,
+                            dob != null ? dob.getDayOfMonth() : null,
                             joursAvant);
                 },
                 params.toArray());
@@ -858,63 +857,5 @@ public class DashboardService {
                 .collect(Collectors.toList());
 
         return new PreviewResponse<>(items, total != null ? total : 0L);
-    }
-
-    // ── Page 1 ────────────────────────────────────────────────────────────────
-
-    public WeeklyStatsDto getWeeklyStats() {
-        int week = LocalDate.now().get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
-        return new WeeklyStatsDto(0L, 0.0, "Semaine " + week);
-    }
-
-    public RecruitmentStatsDto getRecruitmentStats() {
-        List<CandidateStatus> activeStatuses = List.of(
-                CandidateStatus.PENDING,
-                CandidateStatus.ACCEPTED,
-                CandidateStatus.IT_IN_PROGRESS,
-                CandidateStatus.EMAIL_RECEIVED,
-                CandidateStatus.HR_IN_PROGRESS);
-
-        Long paysId = tenantService.getEffectivePaysId();
-        long recrutements = paysId != null
-                ? candidateRepository.countByStatusInAndPaysId(activeStatuses, paysId)
-                : candidateRepository.countByStatusIn(activeStatuses);
-
-        LocalDate now = LocalDate.now();
-        Long congesCount = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM [dbo].[absences] WHERE etat_demande = 'VALIDE'" +
-                " AND YEAR(date_debut) = ? AND MONTH(date_debut) = ?",
-                Long.class, now.getYear(), now.getMonthValue());
-        long conges = congesCount != null ? congesCount : 0L;
-
-        return new RecruitmentStatsDto(recrutements, conges);
-    }
-
-    public List<RecentActivityDto> getRecentActivity(int size) {
-        int safeSize = Math.max(1, Math.min(size, 50));
-        Long paysId = tenantService.getEffectivePaysId();
-
-        String sql = "SELECT TOP " + safeSize + " ep.id, u.fullName, ep.updated_at " +
-                     "FROM [dbo].[employee_profiles] ep " +
-                     "JOIN [dbo].[Users] u ON u.id = ep.user_id " +
-                     "WHERE ep.deleted = 0 " +
-                     (paysId != null ? "  AND ep.pays_id = ? " : "") +
-                     "ORDER BY ep.updated_at DESC";
-
-        List<Object> params = new ArrayList<>();
-        if (paysId != null) params.add(paysId);
-
-        return jdbcTemplate.query(sql,
-                (rs, rowNum) -> {
-                    java.sql.Timestamp ts = rs.getTimestamp("updated_at");
-                    LocalDate date = ts != null ? ts.toLocalDateTime().toLocalDate() : LocalDate.now();
-                    return new RecentActivityDto(
-                            rs.getLong("id"),
-                            rs.getString("fullName"),
-                            "Profil mis à jour",
-                            date,
-                            "profil");
-                },
-                params.toArray());
     }
 }

@@ -30,6 +30,8 @@ public class AbsenceService {
     );
 
     private final JdbcTemplate jdbcTemplate;
+    private final com.daf360.rh.repository.EmployeeProfileRepository profileRepository;
+    private final com.daf360.rh.security.TenantService tenantService;
 
     // ── Leave balances ────────────────────────────────────────────────────────
 
@@ -63,6 +65,25 @@ public class AbsenceService {
     private LeaveBalanceDto toBalance(String type, double joursPris) {
         double joursAcquis = DEFAULT_ALLOCATION.getOrDefault(type, 0.0);
         return new LeaveBalanceDto(type, joursAcquis, joursPris, Math.max(0, joursAcquis - joursPris));
+    }
+
+    // ── Access ────────────────────────────────────────────────────────────────
+
+    /**
+     * Review RH-049 (+): the absences of a profile read by its id must belong to one of the
+     * caller's entities; the employee himself always reads his own. 403 otherwise, and for
+     * an unknown profile (nothing to disclose either way).
+     */
+    public void requireProfileInScope(Long profileId, org.springframework.security.core.Authentication auth) {
+        var profile = profileId == null ? null : profileRepository.findById(profileId).orElse(null);
+        if (profile == null) {
+            throw new org.springframework.security.access.AccessDeniedException("Dossier hors de votre périmètre");
+        }
+        String me = auth == null || auth.getPrincipal() == null ? null : auth.getPrincipal().toString();
+        if (me != null && profile.getUserId() != null && me.equals(profile.getUserId().toString())) return;
+        if (!tenantService.allows(profile.getPaysId())) {
+            throw new org.springframework.security.access.AccessDeniedException("Dossier hors de votre périmètre");
+        }
     }
 
     // ── Absences (paginated) ──────────────────────────────────────────────────

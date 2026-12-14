@@ -18,8 +18,9 @@ public class PermissionCatalogController {
 
     private final RoleService roleService;
 
+    /** GET_ROLES added (review RH-050): the role editor's Permissions tab reads this catalog. */
     @GetMapping("/catalog")
-    @PreAuthorize("hasAnyAuthority('ADMIN_ROLES', 'HR_ADMIN_ROLES', 'GET_PERMISSIONS')")
+    @PreAuthorize("hasAnyAuthority('ADMIN_ROLES', 'HR_ADMIN_ROLES', 'GET_PERMISSIONS', 'GET_ROLES')")
     public ResponseEntity<List<PermissionGroupResponse>> getCatalog() {
         return ResponseEntity.ok(roleService.getPermissionCatalog());
     }

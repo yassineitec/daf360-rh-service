@@ -5,6 +5,7 @@ import com.daf360.rh.dto.overtime.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.ParametrageHSPaysRepository;
+import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -27,6 +28,7 @@ public class ParametrageHSService {
 
     private final ParametrageHSPaysRepository repo;
     private final JdbcTemplate                jdbc;
+    private final TenantService               tenantService;
 
     private static final BigDecimal SIXTY = BigDecimal.valueOf(60);
 
@@ -53,6 +55,7 @@ public class ParametrageHSService {
 
     public ParametrageHSDto create(CreateParametrageHSRequest req, Long actorId) {
         validateTypeCalcul(req.getTypeCalculHs());
+        requireInScope(req.getPaysId());
 
         // Deactivate any existing active rule for this country
         repo.findByPaysIdAndActifTrue(req.getPaysId()).ifPresent(existing -> {
@@ -77,6 +80,7 @@ public class ParametrageHSService {
     public ParametrageHSDto update(Long id, CreateParametrageHSRequest req) {
         ParametrageHSPays p = repo.findById(id)
                 .orElseThrow(() -> new AppException(ErrorCode.NOT_FOUND, "Règle HS introuvable : " + id));
+        requireInScope(p.getPaysId());
         validateTypeCalcul(req.getTypeCalculHs());
         p.setTypeCalculHs(req.getTypeCalculHs());
         p.setHeureDebutTravail(req.getHeureDebutTravail());
@@ -89,10 +93,20 @@ public class ParametrageHSService {
 
     public void deactivate(Long id) {
         repo.findById(id).ifPresent(p -> {
+            requireInScope(p.getPaysId());
             p.setActif(false);
             p.setDateModification(java.time.OffsetDateTime.now());
             repo.save(p);
         });
+    }
+
+    /** Review RH-050: an HS rule is written only for one of the caller's entities (403). */
+    private void requireInScope(Long paysId) {
+        if (tenantService.getPaysScope().unfiltered()) return;
+        if (!tenantService.allows(paysId)) {
+            throw new org.springframework.security.access.AccessDeniedException(
+                    "Entité hors de votre périmètre");
+        }
     }
 
     // ── Calculation engine ────────────────────────────────────────────────────

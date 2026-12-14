@@ -40,7 +40,7 @@ public class AuditController {
      * {@code paysId} asks for — see {@link TenantService#getPaysScope()}.
      */
     @GetMapping("/logs")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')")
+    @PreAuthorize("hasAuthority('RH_VIEW_AUDIT_LOG')")
     public Page<AuditEntryDto> logs(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "30") int size,
@@ -61,7 +61,7 @@ public class AuditController {
 
     /** GET /api/hr/audit/logs/facets — the values the screen's filter selects offer. */
     @GetMapping("/logs/facets")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')")
+    @PreAuthorize("hasAuthority('RH_VIEW_AUDIT_LOG')")
     public AuditFacetsDto facets() {
         return new AuditFacetsDto(
                 auditSearchRepository.distinctEntityTypes(),
@@ -91,7 +91,7 @@ public class AuditController {
      * returns name/email only, for whichever ids a diff already shows, not a user directory.
      */
     @GetMapping("/users")
-    @PreAuthorize("hasAnyAuthority('HR_ADMIN_ROLES', 'HR_CREATE_PROFILE', 'HR_UPDATE_PROFILE')")
+    @PreAuthorize("hasAuthority('RH_VIEW_AUDIT_LOG')")
     public List<AuditActorDto> users(@RequestParam List<Long> ids) {
         if (ids.isEmpty()) return Collections.emptyList();
         String placeholders = ids.stream().map(id -> "?").collect(Collectors.joining(","));
