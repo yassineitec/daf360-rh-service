@@ -62,7 +62,7 @@ class PdfDocumentServiceOffboardingDocsTest {
         when(jdbc.queryForObject(anyString(), ArgumentMatchers.<RowMapper<EmployeeDataDto>>any(), eq(5L)))
             .thenReturn(emp);
         when(jdbc.queryForObject(startsWith("SELECT COUNT(*)"), eq(Integer.class), any(), any())).thenReturn(0);
-        when(jdbc.queryForObject(startsWith("INSERT INTO generated_documents"), eq(Long.class),
+        when(jdbc.queryForObject(contains("INSERT INTO generated_documents"), eq(Long.class),
             any(), any(), any(), any(), any(), any(), any())).thenReturn(42L);
         when(pdfClient.generatePdf(anyString(), anyMap())).thenReturn(new byte[] {37, 80, 68, 70});
     }

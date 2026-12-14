@@ -861,12 +861,16 @@ public class PdfDocumentService {
 
         OffsetDateTime now = OffsetDateTime.now();
 
-        // INSERT and return generated id
+        // INSERT and return generated id. OUTPUT ... INTO a table variable, not a bare OUTPUT:
+        // generated_documents carries the audit trigger (trg_audit_generated_documents) and SQL
+        // Server refuses a bare OUTPUT clause on a table with an enabled trigger (Msg 334).
         Long newId = jdbc.queryForObject(
+                "SET NOCOUNT ON; DECLARE @ids TABLE (id BIGINT); " +
                 "INSERT INTO generated_documents " +
                 "(employee_request_id, document_type, file_url, verification_code, generated_at, generated_by, sharepoint_url) " +
-                "OUTPUT INSERTED.id " +
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "OUTPUT INSERTED.id INTO @ids " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?); " +
+                "SELECT id FROM @ids;",
                 Long.class,
                 requestId, docType, filePath, verCode, now, generatedBy, sharepointUrl);
 
