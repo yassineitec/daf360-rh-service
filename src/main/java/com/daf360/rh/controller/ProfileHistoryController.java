@@ -17,7 +17,7 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/hr/profiles/{profileId}/historique")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES')")
+@PreAuthorize("@profileAccess.canReadHistory(#profileId, authentication)")
 public class ProfileHistoryController {
 
     private final ProfileHistoryService service;

@@ -88,6 +88,9 @@ public class EmployeeProfileResponseDto {
     private String rib;
     private String socialSecurityNumber;
     private String taxId;
+    /** True when iban, account, rib, social numbers and CNSS are masked (« •••• 5678 »): the
+     *  employee reveals them with their document PIN (security/PinProtectedFields). */
+    private Boolean sensitiveMasked;
 
     // ── Onboarding & administratif ────────────────────────────────────────────
     private String        cnssNumber;

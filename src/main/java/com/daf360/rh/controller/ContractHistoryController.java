@@ -41,15 +41,16 @@ public class ContractHistoryController {
 
     // ── Contract history ──────────────────────────────────────────────────────
 
-    // Contrats tab — RH_VIEW_CONTRACTS, the lifecycle codes or a profile write code.
+    // Contrats tab — RH_VIEW_CONTRACTS, the lifecycle codes or a profile write code;
+    // also the employee on their own dossier (shell « Mon profil »).
     @GetMapping("/api/hr/profiles/{profileId}/contrats")
-    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
+    @PreAuthorize("@profileAccess.canReadOwnContracts(#profileId, authentication)")
     public ResponseEntity<List<ContractHistoryDto>> getHistory(@PathVariable Long profileId) {
         return ResponseEntity.ok(service.getHistory(profileId));
     }
 
     @GetMapping("/api/hr/profiles/{profileId}/contrats/actif")
-    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
+    @PreAuthorize("@profileAccess.canReadOwnContracts(#profileId, authentication)")
     public ResponseEntity<ContractHistoryDto> getActiveContract(@PathVariable Long profileId) {
         ContractHistoryDto active = service.getActiveContract(profileId);
         if (active == null) return ResponseEntity.noContent().build();

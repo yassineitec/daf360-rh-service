@@ -107,8 +107,11 @@ public class EmployeeProfileController {
     @GetMapping("/{id}")
     @PreAuthorize("@profileAccess.canReadProfile(#id, authentication)")
     public ResponseEntity<EmployeeProfileResponseDto> get(
-            @PathVariable Long id, Authentication auth) {
-        return ResponseEntity.ok(profileService.getProfile(id, auth));
+            @PathVariable Long id,
+            @RequestParam(name = "view", required = false) String view,
+            Authentication auth) {
+        // view=self: shell « Mon profil » — bank / social numbers masked until the document PIN.
+        return ResponseEntity.ok(profileService.getProfile(id, auth, "self".equals(view)));
     }
 
     /**
@@ -342,7 +345,7 @@ public class EmployeeProfileController {
      * Accepts: multipart/form-data with field "file"
      */
     @PostMapping(value = "/{id}/photo", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE','HR_CREATE_PROFILE','HR_ADMIN_ROLES','ADMIN_ROLES')")
+    @PreAuthorize("@profileAccess.canUpdatePhoto(#id, authentication)")
     public ResponseEntity<EmployeeProfileResponseDto> uploadPhoto(
             @PathVariable Long id,
             @RequestParam("file") MultipartFile file,

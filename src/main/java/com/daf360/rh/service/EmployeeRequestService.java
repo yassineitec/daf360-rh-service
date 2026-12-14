@@ -61,6 +61,8 @@ public class EmployeeRequestService {
     private final AuditService                 auditService;
     private final JdbcTemplate                 jdbc;
     private final com.daf360.rh.security.TenantService tenantService;
+    private final com.daf360.rh.service.photo.PendingPhotoStore pendingPhotos;
+    private final EmployeeProfileService       profileService;
 
     // ── Submit ────────────────────────────────────────────────────────────────
 
@@ -158,6 +160,8 @@ public class EmployeeRequestService {
             request.setStatus(RequestStatus.REJECTED);
             request.setResolutionDate(now);
             request.setClosureComment(dto.getComment());
+            // A refused photo is not kept (CHANGEMENT_PHOTO).
+            pendingPhotos.delete(request.getEmployeeProfileId(), request.getAttachmentUrl());
             // Notify the requesting employee
             if (requesterUserId != null) {
                 try {
@@ -227,6 +231,7 @@ public class EmployeeRequestService {
         request.setStatus(RequestStatus.CANCELLED);
         request.setUpdatedAt(OffsetDateTime.now(PARIS));
         EmployeeRequest saved = requestRepo.save(request);
+        pendingPhotos.delete(request.getEmployeeProfileId(), request.getAttachmentUrl());
 
         auditService.log(actorId(auth), "CANCEL_REQUEST", "EmployeeRequest", requestId,
                 RequestStatus.SUBMITTED.name(), RequestStatus.CANCELLED.name());
@@ -317,6 +322,16 @@ public class EmployeeRequestService {
                     docService.generate(request, type, profile, actorId);
                 }
             }
+        } else if ("CHANGEMENT_PHOTO".equals(type.getTypeCode())
+                && com.daf360.rh.service.photo.PendingPhotoStore.isPendingPhoto(request.getAttachmentUrl())) {
+            // The proposed photo becomes the profile photo (2026-12-14). Kept on disk so the
+            // request still shows what was approved.
+            Long profileId = request.getEmployeeProfileId();
+            var photo = pendingPhotos.read(profileId, request.getAttachmentUrl()).orElseThrow(() ->
+                    new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                            "La photo proposée est introuvable : la demande ne peut pas être approuvée."));
+            profileService.applyApprovedPhoto(profileId, photo.bytes(), photo.ext(),
+                    actorId == null ? "SYSTEM" : actorId.toString());
         } else if (type.getCategory() == RequestCategory.PERSONAL_DATA_CHANGE) {
             log.info("Personal data change approved for requestId={} — manual follow-up required", request.getId());
         } else if (type.getCategory() == RequestCategory.BANK_DETAILS) {

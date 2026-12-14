@@ -37,7 +37,7 @@ public class ItAssetAssignmentController {
 
     /** Full history, newest assignment first — items still held and items returned. */
     @GetMapping("/api/hr/profiles/{profileId}/it-assets")
-    @PreAuthorize(READ_AUTH)
+    @PreAuthorize("@profileAccess.canReadOwnItAssets(#profileId, authentication)")
     public ResponseEntity<List<ItAssetAssignmentDto>> getHistory(@PathVariable Long profileId) {
         return ResponseEntity.ok(service.getHistory(profileId));
     }

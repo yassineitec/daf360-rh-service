@@ -103,8 +103,16 @@ public class ProfileHistoryService {
     public List<Entry> getHistory(Long profileId, Authentication auth) {
         EmployeeProfile profile = profileRepository.findById(profileId).orElseThrow(() ->
                 new AppException(ErrorCode.EMPLOYEE_NOT_FOUND, "Profil introuvable: id=" + profileId));
-        boolean sensitive = auth != null && auth.getAuthorities().stream()
+        // The employee reading their own Activité (shell « Mon profil ») sees their own values,
+        // exactly as the profile itself shows them.
+        boolean owner = auth != null && auth.getPrincipal() != null && profile.getUserId() != null
+                && profile.getUserId().toString().equals(auth.getPrincipal().toString());
+        boolean privileged = auth != null && auth.getAuthorities().stream()
                 .anyMatch(a -> SENSITIVE_PERMISSIONS.contains(a.getAuthority()));
+        // The employee's own bank / social numbers stay behind the document PIN (2026-12-11):
+        // in Activité they show as changed, masked like for any other reader.
+        boolean sensitive = owner || privileged;
+        boolean pinMasked = owner && !privileged;
 
         List<Raw> raws = jdbc.query(SQL, (rs, i) -> new Raw(
                 rs.getLong("id"), rs.getString("action"), rs.getString("actor"),
@@ -126,7 +134,9 @@ public class ProfileHistoryService {
         return out.stream()
                 .map(e -> new Entry(e.id(), e.category(), e.eventType(), e.performedAt(), e.userId(),
                         e.userId() == null ? null : names.get(e.userId()), e.reference(), e.comment(),
-                        sensitive ? e.changes() : masked(e.changes())))
+                        !sensitive ? masked(e.changes())
+                                : pinMasked ? masked(e.changes(), com.daf360.rh.security.PinProtectedFields.FIELDS)
+                                : e.changes()))
                 .sorted(Comparator.comparing(Entry::performedAt, Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
     }
@@ -213,8 +223,12 @@ public class ProfileHistoryService {
     }
 
     private static List<Change> masked(List<Change> changes) {
+        return masked(changes, SENSITIVE_FIELDS);
+    }
+
+    private static List<Change> masked(List<Change> changes, Set<String> fields) {
         return changes.stream()
-                .map(c -> SENSITIVE_FIELDS.contains(c.field())
+                .map(c -> fields.contains(c.field())
                         ? new Change(c.field(), c.before() == null ? null : MASK, c.after() == null ? null : MASK)
                         : c)
                 .toList();

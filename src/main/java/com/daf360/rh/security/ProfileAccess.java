@@ -98,6 +98,13 @@ public class ProfileAccess {
             VIEW_IT_ASSETS, "RH_MANAGE_IT_ASSETS", "IT_PROVISIONING",
             "HR_CREATE_PROFILE", "HR_UPDATE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES");
 
+    /** « Activité » (profile change log) — the dossier's editors. */
+    static final Set<String> HISTORY = Set.of(
+            "HR_UPDATE_PROFILE", "HR_CREATE_PROFILE", "HR_ADMIN_ROLES", "ADMIN_ROLES");
+
+    /** Photo upload — the dossier's editors. */
+    static final Set<String> PHOTO_WRITE = HISTORY;
+
     /** Leave balances shown on the profile: the profile readers plus the leave desks. */
     static final Set<String> LEAVE_BALANCES = union(PROFILE,
             Set.of("GET_EMPLOYEES_LEAVES", "GET_GLOBAL_LEAVES", "SETTLE_LEAVES", "RESPONSE_LEAVE"));
@@ -126,6 +133,14 @@ public class ProfileAccess {
     public boolean canReadSensitive(EmployeeProfile profile, Authentication auth) {
         return hasAny(auth, SENSITIVE)
                 || (profile != null && isUser(profile.getUserId(), auth));
+    }
+
+    /**
+     * The employee's own record, read without the sensitive right: bank and social numbers
+     * go out masked and are revealed with the document PIN (PinProtectedFields, 2026-12-11).
+     */
+    public boolean isPinProtected(EmployeeProfile profile, Authentication auth) {
+        return profile != null && isUser(profile.getUserId(), auth) && !hasAny(auth, SENSITIVE);
     }
 
     public boolean canReadCnss(EmployeeProfile profile, Authentication auth) {
@@ -163,9 +178,40 @@ public class ProfileAccess {
         return hasAny(auth, CONTRACTS);
     }
 
+    /**
+     * READ of one dossier's contract log: the contract readers, or the employee themself —
+     * the shell's « Mon profil » › Contrats tab (2026-12-10). Writes stay permission-only.
+     */
+    public boolean canReadOwnContracts(Long profileId, Authentication auth) {
+        return hasAny(auth, CONTRACTS) || isOwner(profileId, auth);
+    }
+
     /** Permission only, like {@link #canReadContracts}. */
     public boolean canReadItAssets(Authentication auth) {
         return hasAny(auth, IT_ASSETS);
+    }
+
+    /** Matériel IT read for the shell's « Mon profil » (2026-12-10): RH readers or the employee. */
+    public boolean canReadOwnItAssets(Long profileId, Authentication auth) {
+        return hasAny(auth, IT_ASSETS) || isOwner(profileId, auth);
+    }
+
+    /** « Activité » of a dossier: its RH editors, or the employee reading their own (2026-12-10). */
+    public boolean canReadHistory(Long profileId, Authentication auth) {
+        return hasAny(auth, HISTORY) || isOwner(profileId, auth);
+    }
+
+    /** Is the caller the employee this dossier belongs to? (masking decisions in services) */
+    public boolean isOwnProfile(Long profileId, Authentication auth) {
+        return isOwner(profileId, auth);
+    }
+
+    /**
+     * Photo upload: the RH editors only. The employee proposes a new picture through a
+     * « Mise à jour photo de profil » request instead (CHANGEMENT_PHOTO, 2026-12-14).
+     */
+    public boolean canUpdatePhoto(Long profileId, Authentication auth) {
+        return hasAny(auth, PHOTO_WRITE);
     }
 
     public boolean canReadLeaveBalances(Long profileId, Authentication auth) {

@@ -151,8 +151,21 @@ public class EmployeeProfileService {
 
     @Transactional(readOnly = true)
     public EmployeeProfileResponseDto getProfile(Long id, Authentication auth) {
+        return getProfile(id, auth, false);
+    }
+
+    /**
+     * selfView = shell « Mon profil » (?view=self): the employee's bank and social numbers stay
+     * masked there even for an RH account, until their document PIN is typed (2026-12-11).
+     */
+    public EmployeeProfileResponseDto getProfile(Long id, Authentication auth, boolean selfView) {
         EmployeeProfile profile = findOrThrow(id);
-        return toResponseDto(profile, auth);
+        EmployeeProfileResponseDto dto = toResponseDto(profile, auth);
+        if (selfView && !Boolean.TRUE.equals(dto.getSensitiveMasked())
+                && profileAccess.isOwnProfile(profile.getId(), auth)) {
+            com.daf360.rh.security.PinProtectedFields.mask(dto);
+        }
+        return dto;
     }
 
     /**
@@ -864,6 +877,22 @@ public class EmployeeProfileService {
     }
 
     /**
+     * A « Mise à jour photo de profil » request (CHANGEMENT_PHOTO) approved: the proposed photo
+     * becomes the profile photo — same storage, versioned URL and SharePoint mirror as an upload.
+     */
+    public void applyApprovedPhoto(Long profileId, byte[] bytes, String ext, String actor) {
+        EmployeeProfile profile = findOrThrow(profileId);
+        photoCache.write(profileId, "upload" + ext, null, bytes, photoIdentity(profileId));
+        profile.setPhotoUrl(photoUrlFor(profileId));
+        profile.setUpdatedAt(java.time.OffsetDateTime.now());
+        mirrorPhotoToSharePoint(profile, ext, bytes);
+        profileRepository.save(profile);
+        auditService.log(actor, "UPLOAD_PHOTO", "EmployeeProfile", profileId, null,
+                "Photo mise à jour (demande approuvée)");
+        log.info("Photo of profile {} replaced by an approved request", profileId);
+    }
+
+    /**
      * Resolve avatars for a batch of <b>user</b> ids.
      *
      * <p>Exists because every other module stores a person as a user id — facturation's
@@ -1551,6 +1580,10 @@ public class EmployeeProfileService {
         if (!profileAccess.canReadSalary(profile, auth)) {
             dto.setSalaireNetCandidat(null);
             dto.setSalaireNetRh(null);
+        }
+        // Own record without the sensitive right: bank / social numbers only behind the PIN.
+        if (profileAccess.isPinProtected(profile, auth)) {
+            com.daf360.rh.security.PinProtectedFields.mask(dto);
         }
         return dto;
     }
