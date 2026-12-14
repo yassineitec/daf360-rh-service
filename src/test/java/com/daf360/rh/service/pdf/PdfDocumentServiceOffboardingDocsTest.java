@@ -82,7 +82,7 @@ class PdfDocumentServiceOffboardingDocsTest {
             Map.of("cle", "GERANT_NAME", "valeur", "Gerant Person"),
             Map.of("cle", "GERANT_CIN", "valeur", "GCIN"),
             Map.of("cle", "GERANT_CIN_CITY", "valeur", "Tunis"),
-            Map.of("cle", "GERANT_CIN_DATE", "valeur", "6 décembre 2016"),
+            Map.of("cle", "GERANT_CIN_DATE", "valeur", "1er janvier 2020"),
             Map.of("cle", "GERANT_TITLE", "valeur", "Gérant")));
 
         GeneratedDocumentResponse res = service.generateCertificatTravailPdf(5L,
@@ -92,7 +92,7 @@ class PdfDocumentServiceOffboardingDocsTest {
         assertThat(d).containsEntry("gerantName", "Gerant Person")
             .containsEntry("gerantCin", "GCIN")
             .containsEntry("gerantCinCity", "Tunis")
-            .containsEntry("gerantCinDate", "6 décembre 2016")
+            .containsEntry("gerantCinDate", "1er janvier 2020")
             .containsEntry("gerantTitle", "Gérant")
             .containsEntry("civiliteLongue", "Monsieur")
             .containsEntry("fullName", "Test Employee")
