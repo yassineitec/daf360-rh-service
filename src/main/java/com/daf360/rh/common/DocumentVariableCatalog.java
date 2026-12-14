@@ -41,6 +41,16 @@ public final class DocumentVariableCatalog {
         new VariableDef("employee.iban",                       "IBAN",                              "Employé"),
         new VariableDef("employee.city",                       "Ville de l'entité",                 "Employé"),
         new VariableDef("employee.email",                      "Email MS365",                       "Employé"),
+        // Modèles Word ARX (rh V152)
+        new VariableDef("employee.civiliteLongue",             "Civilité (Monsieur / Madame)",      "Employé"),
+        new VariableDef("employee.dePosition",                 "« de / d’ » + poste (élision)",     "Employé"),
+        new VariableDef("employee.nationality",                "Nationalité",                       "Employé"),
+        new VariableDef("employee.address",                    "Adresse personnelle",               "Employé"),
+        new VariableDef("employee.birthDate",                  "Date de naissance",                 "Employé"),
+        // Aucune colonne « lieu de naissance » dans le profil : reste « ________ » (à compléter).
+        new VariableDef("employee.birthCity",                  "Lieu de naissance (non renseigné)", "Employé"),
+        new VariableDef("employee.contractDurationLabel",      "Durée du contrat (indéterminée / déterminée)", "Employé"),
+        new VariableDef("employee.salaireNetAnnuelEnLettres",  "Salaire net annuel (en lettres)",   "Employé"),
 
         // ── Entreprise / DG ───────────────────────────────────────────────────
         new VariableDef("company.name",                        "Nom de l'entreprise",               "Entreprise"),
@@ -49,6 +59,12 @@ public final class DocumentVariableCatalog {
         new VariableDef("company.dgCin",                       "CIN du DG",                         "Entreprise"),
         new VariableDef("company.dgCinDate",                   "Date CIN du DG",                    "Entreprise"),
         new VariableDef("company.dgCinCity",                   "Ville CIN du DG",                   "Entreprise"),
+        // Signataire du certificat de travail : clés GERANT_*, repli clé par clé sur DG_*.
+        new VariableDef("company.gerantName",                  "Nom du gérant (repli DG)",          "Entreprise"),
+        new VariableDef("company.gerantTitle",                 "Titre du gérant (repli DG)",        "Entreprise"),
+        new VariableDef("company.gerantCin",                   "CIN du gérant (repli DG)",          "Entreprise"),
+        new VariableDef("company.gerantCinDate",               "Date CIN du gérant (repli DG)",     "Entreprise"),
+        new VariableDef("company.gerantCinCity",               "Ville CIN du gérant (repli DG)",    "Entreprise"),
 
         // ── Document ──────────────────────────────────────────────────────────
         new VariableDef("document.ref",                        "Référence du document",             "Document"),

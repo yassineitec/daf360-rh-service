@@ -1204,16 +1204,25 @@ public class OffboardingWorkflowService {
      * One Kit RH document on the branded pipeline, with the plain-text body as the fallback —
      * same reasoning as {@link #renderDischarge}.
      *
-     * The certificat de travail reuses the attestation the request workflow already issues, so
-     * an employee's last certificate looks exactly like the ones they asked for while employed.
+     * The certificat de travail is its own document (ARX Word model 06, rh V152): it states the
+     * period worked up to the end of the contract and is signed by the gérant. It used to reuse
+     * the attestation de travail, which attests a current employment. Saved as
+     * OFFBOARDING_WORK_CERTIFICATE and attached to its Kit RH line, next to the attestation de
+     * fin de contrat; a pdf-service failure falls back to the plain-text body like the others.
+     *
+     * Package-private for the tests.
      */
-    private String renderKitDocument(OffboardingWorkflowInstance instance, String itemCode,
+    String renderKitDocument(OffboardingWorkflowInstance instance, String itemCode,
                                      String fallbackTemplate, Long actorId) {
         Long profileId = instance.getEmployeeProfileId();
         try {
             return switch (itemCode) {
                 case "WORK_CERTIFICATE" -> pdfDocumentService
-                    .generateWorkCertificateIsolated(profileId, actorId)
+                    .generateCertificatTravailPdf(profileId,
+                        new com.daf360.rh.dto.pdf.OffboardingPdfData.WorkCertificateData(
+                            instance.getLastWorkingDay(),
+                            instance.getDepartureReason()),
+                        actorId)
                     .getFileUrl();
 
                 case "END_OF_CONTRACT" -> pdfDocumentService

@@ -8,6 +8,7 @@ import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.DocumentTemplateRepository;
 import com.daf360.rh.security.TenantContext;
 import com.daf360.rh.security.TenantService;
+import com.daf360.rh.service.pdf.HrDocumentWording;
 import com.daf360.rh.service.pdf.NumberToWordsEn;
 import com.daf360.rh.service.pdf.NumberToWordsFr;
 import com.daf360.rh.service.pdf.PdfClientService;
@@ -73,7 +74,9 @@ public class DocumentTemplateService {
         "       ISNULL(d.label_fr, '') AS discipline, " +
         "       p.french_label AS pays_label, p.iso_code, " +
         "       ISNULL(b.label_fr, '') AS bank_name, " +
-        "       c.first_name, c.last_name " +
+        "       c.first_name, c.last_name, " +
+        "       ep.date_of_birth, ep.personal_address, " +
+        "       n.label_fr AS nationality_fr, n.label_en AS nationality_en " +
         "FROM [dbo].[employee_profiles] ep " +
         "JOIN [dbo].[Users]       u ON u.id = ep.user_id " +
         "JOIN [dbo].[pays]        p ON p.id = ep.pays_id " +
@@ -81,13 +84,16 @@ public class DocumentTemplateService {
         "LEFT JOIN [dbo].[grades]       g ON g.id = ep.grade_id " +
         "LEFT JOIN [dbo].[disciplines]  d ON d.id = ep.discipline_id " +
         "LEFT JOIN [dbo].[banks]        b ON b.id = ep.bank_id " +
+        "LEFT JOIN [dbo].[nationalities] n ON n.id = ep.nationality_id " +
         com.daf360.rh.lists.ContractTypeRefs.sqlJoin("ep", "ctv") +
         "WHERE ep.id = ?";
 
+    // GERANT_* (rh V152): signatory of the certificat de travail, each key falling back to DG_*.
     private static final String DG_CTX_SQL =
         "SELECT cle, valeur FROM [dbo].[parameter_sets] " +
         "WHERE pays_id = ? AND cle IN " +
-        "('DG_NAME','DG_CIN','DG_CIN_DATE','DG_CIN_CITY','DG_TITLE','COMPANY_NAME')";
+        "('DG_NAME','DG_CIN','DG_CIN_DATE','DG_CIN_CITY','DG_TITLE','COMPANY_NAME'," +
+        " 'GERANT_NAME','GERANT_CIN','GERANT_CIN_DATE','GERANT_CIN_CITY','GERANT_TITLE')";
 
     // ── CRUD ──────────────────────────────────────────────────────────────────
 
@@ -400,12 +406,14 @@ public class DocumentTemplateService {
         ctx.put("company.dgCinDate", "________");
         ctx.put("company.dgCinCity", "________");
         ctx.put("company.dgTitle",   "________");
+        Map<String, String> signatoryParams = new HashMap<>();
         if (paysId != null) {
             try {
                 List<Map<String, Object>> dgRows = jdbc.queryForList(DG_CTX_SQL, paysId);
                 for (Map<String, Object> row : dgRows) {
                     String cle    = (String) row.get("cle");
                     String valeur = (String) row.get("valeur");
+                    signatoryParams.put(cle, valeur);
                     switch (cle) {
                         case "DG_NAME"      -> ctx.put("company.dgName",    valeur);
                         case "DG_CIN"       -> ctx.put("company.dgCin",     valeur);
@@ -419,6 +427,12 @@ public class DocumentTemplateService {
                 log.warn("Could not load DG parameters for paysId={}: {}", paysId, ex.getMessage());
             }
         }
+        HrDocumentWording.Signatory gerant = HrDocumentWording.gerantSignatory(signatoryParams);
+        ctx.put("company.gerantName",    gerant.name());
+        ctx.put("company.gerantCin",     gerant.cin());
+        ctx.put("company.gerantCinCity", gerant.cinCity());
+        ctx.put("company.gerantCinDate", gerant.cinDate());
+        ctx.put("company.gerantTitle",   gerant.title());
 
         // ── Employee data ─────────────────────────────────────────────────────
         if (profileId == null) {
@@ -446,6 +460,14 @@ public class DocumentTemplateService {
                 ctx.put("employee.iban",                       "[IBAN]");
                 ctx.put("employee.city",                       "[CITY]");
                 ctx.put("employee.email",                      "[EMAIL]");
+                ctx.put("employee.nationality",                "[NATIONALITY]");
+                ctx.put("employee.address",                    "[ADDRESS]");
+                ctx.put("employee.birthDate",                  "[DATE OF BIRTH]");
+                ctx.put("employee.birthCity",                  "[PLACE OF BIRTH]");
+                ctx.put("employee.salaireNetAnnuelEnLettres",  "[NET SALARY IN WORDS]");
+                ctx.put("employee.contractDurationLabel",      "[INDEFINITE / FIXED]");
+                ctx.put("employee.dePosition",                 "[POSITION]");
+                ctx.put("employee.civiliteLongue",             "[MR / MS]");
                 ctx.putIfAbsent("company.name",                "[COMPANY]");
             } else {
                 ctx.put("employee.fullName",                   "[NOM COMPLET]");
@@ -471,6 +493,14 @@ public class DocumentTemplateService {
                 ctx.put("employee.iban",                       "[IBAN]");
                 ctx.put("employee.city",                       "[VILLE]");
                 ctx.put("employee.email",                      "[EMAIL]");
+                ctx.put("employee.nationality",                "[NATIONALITÉ]");
+                ctx.put("employee.address",                    "[ADRESSE]");
+                ctx.put("employee.birthDate",                  "[DATE DE NAISSANCE]");
+                ctx.put("employee.birthCity",                  "[LIEU DE NAISSANCE]");
+                ctx.put("employee.salaireNetAnnuelEnLettres",  "[SALAIRE NET EN LETTRES]");
+                ctx.put("employee.contractDurationLabel",      "[INDÉTERMINÉE / DÉTERMINÉE]");
+                ctx.put("employee.dePosition",                 "[DE / D’ POSTE]");
+                ctx.put("employee.civiliteLongue",             "[MONSIEUR / MADAME]");
                 ctx.putIfAbsent("company.name",                "[ENTREPRISE]");
             }
             return ctx;
@@ -497,14 +527,29 @@ public class DocumentTemplateService {
             ctx.put("employee.firstName", nvl(firstName));
             ctx.put("employee.lastName",  nvl(lastName));
             ctx.put("employee.civilite",  "FEMALE".equalsIgnoreCase(gender) ? (isEnglish ? "Ms" : "Mme") : (isEnglish ? "Mr" : "M."));
+            ctx.put("employee.civiliteLongue", HrDocumentWording.civiliteLongue(gender, isEnglish));
             ctx.put("employee.cin",       nvl((String) r.get("national_id")));
             ctx.put("employee.cinCity",   nvl((String) r.get("cin_city")));
             ctx.put("employee.cinDate",   nvl((String) r.get("cin_date")));
             ctx.put("employee.grade",     nvl(grade));
             ctx.put("employee.position",  (grade != null && !grade.isEmpty()) ? grade : nvl(discipline));
+            ctx.put("employee.dePosition", HrDocumentWording.dePosition(
+                (grade != null && !grade.isEmpty()) ? grade : discipline));
             ctx.put("employee.email",     nvl((String) r.get("ms365_email")));
             ctx.put("employee.city",      deriveCity(isoCode, paysLabel, isEnglish));
             ctx.putIfAbsent("company.name", nvl(paysLabel));
+
+            // Word models (rh V152): nationality, address, birth. The profile has no place of
+            // birth (no column anywhere), so employee.birthCity stays a blank to fill by hand —
+            // except in the lettre d'invitation, whose caller passes it in extraCtx.
+            String nationality = (String) r.get(isEnglish ? "nationality_en" : "nationality_fr");
+            String address     = (String) r.get("personal_address");
+            ctx.put("employee.nationality", nationality != null && !nationality.isBlank() ? nationality : "________");
+            ctx.put("employee.address",     address != null && !address.isBlank() ? address.trim() : "________");
+            Object birthObj = r.get("date_of_birth");
+            ctx.put("employee.birthDate",   birthObj instanceof java.sql.Date bd
+                ? formatDateLong(bd.toLocalDate(), isEnglish) : "________");
+            ctx.put("employee.birthCity",   "________");
 
             // Hire date — two formats
             Object hireDateObj = r.get("hire_date");
@@ -531,6 +576,7 @@ public class DocumentTemplateService {
             String contractType = (String) r.get("contract_type");
             ctx.put("employee.contractType",     nvl(contractType));
             ctx.put("employee.contractDuration", deriveContractDuration(contractType, isEnglish));
+            ctx.put("employee.contractDurationLabel", HrDocumentWording.contractDurationLabel(contractType, isEnglish));
 
             // Salary
             Object salaryObj = r.get("salaire_net_rh");
@@ -540,11 +586,13 @@ public class DocumentTemplateService {
                 ctx.put("employee.salaireBrutAnnuel",          formatAmount(annuel));
                 ctx.put("employee.salaireBrutAnnuelEnLettres", isEnglish ? NumberToWordsEn.convert(annuel) : NumberToWordsFr.convert(annuel));
                 ctx.put("employee.salaireNetAnnuel",           formatAmount(annuel));
+                ctx.put("employee.salaireNetAnnuelEnLettres",  isEnglish ? NumberToWordsEn.convert(annuel) : NumberToWordsFr.convert(annuel));
             } else {
                 ctx.put("employee.salary",                     "0");
                 ctx.put("employee.salaireBrutAnnuel",          "0");
                 ctx.put("employee.salaireBrutAnnuelEnLettres", isEnglish ? "zero" : "zéro");
                 ctx.put("employee.salaireNetAnnuel",           "0");
+                ctx.put("employee.salaireNetAnnuelEnLettres",  isEnglish ? "zero" : "zéro");
             }
 
             // Bank

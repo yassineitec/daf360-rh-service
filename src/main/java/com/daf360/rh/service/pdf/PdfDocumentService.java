@@ -57,7 +57,9 @@ public class PdfDocumentService {
             "p.iso_code, p.french_label as pays_label, " +
             // firstName/lastName : uniquement pour construire le nom de dossier SharePoint
             // "Prénom NOM" — fullName ne garantit ni cet ordre ni cette casse.
-            "c.first_name, c.last_name " +
+            "c.first_name, c.last_name, " +
+            // Word models (rh V152): identity block of the solde / certificat de travail.
+            "ep.date_of_birth, ep.personal_address, n.label_fr AS nationality " +
             "FROM employee_profiles ep " +
             "JOIN [dbo].[Users] u ON u.id = ep.user_id " +
             "JOIN [dbo].[pays]  p ON p.id = ep.pays_id " +
@@ -65,12 +67,15 @@ public class PdfDocumentService {
             "LEFT JOIN [dbo].[grades]      g ON g.id = ep.grade_id " +
             "LEFT JOIN [dbo].[disciplines] d ON d.id = ep.discipline_id " +
             "LEFT JOIN [dbo].[banks]       b ON b.id = ep.bank_id " +
+            "LEFT JOIN [dbo].[nationalities] n ON n.id = ep.nationality_id " +
             com.daf360.rh.lists.ContractTypeRefs.sqlJoin("ep", "ctv") +
             "WHERE ep.id = ?";
 
+    // GERANT_* (rh V152) sign the certificat de travail, each key falling back to its DG_* one.
     private static final String DG_SQL =
             "SELECT cle, valeur FROM parameter_sets " +
-            "WHERE pays_id = ? AND cle IN ('DG_NAME','DG_CIN','DG_CIN_DATE','DG_CIN_CITY','DG_TITLE')";
+            "WHERE pays_id = ? AND cle IN ('DG_NAME','DG_CIN','DG_CIN_DATE','DG_CIN_CITY','DG_TITLE'," +
+            "'GERANT_NAME','GERANT_CIN','GERANT_CIN_DATE','GERANT_CIN_CITY','GERANT_TITLE')";
 
     private static final String SALARY_SQL =
             "SELECT salaire_net_rh FROM [dbo].[employee_profiles] WHERE id = ?";
@@ -548,6 +553,10 @@ public class PdfDocumentService {
         data.put("jobTitle",        emp.getGrade() != null ? emp.getGrade() : emp.getDiscipline());
         data.put("hireDate",        formatDateFr(emp.getHireDate()));
         data.put("lastWorkingDay",  formatDateFr(input.lastWorkingDay()));
+        // Word 05: « du [début] au [fin] », « contrat à durée [indéterminée / déterminée] ».
+        data.put("startDate",       formatDateFr(emp.getHireDate()));
+        data.put("endDate",         formatDateFr(input.lastWorkingDay()));
+        data.put("contractDurationLabel", HrDocumentWording.contractDurationLabel(emp.getContractType(), false));
         data.put("departureReason", departureReasonFr(input.departureReason()));
         data.put("paymentMode",     input.paymentMode() != null ? input.paymentMode() : "");
         data.put("executionDate",   input.executionDate() != null ? formatDateFr(input.executionDate()) : "");
@@ -574,17 +583,44 @@ public class PdfDocumentService {
     }
 
     /**
-     * The certificat de travail of the Kit RH — the existing attestation, in its own transaction.
+     * The certificat de travail of the Kit RH (ARX Word model 06), in its own transaction like the
+     * other offboarding documents: the offboarding service falls back to its plain-text renderer
+     * when this throws, so a pdf-service failure never blocks the departure file.
      *
-     * A thin wrapper rather than REQUIRES_NEW on generateAttestationTravailPdf itself: that
-     * method is shared with the employee-request workflow, where the current rollback semantics
-     * are deliberate. Entering through the proxy here gives offboarding the isolation its
-     * fallback needs without changing anything for the other caller.
+     * Signed by the gérant (GERANT_* keys, each one falling back to DG_*), unlike the attestations
+     * which the DG_* signatory signs. Before rh V152 this Kit RH line reused the attestation de
+     * travail, which attests a current employment and so never stated the end of the contract.
      */
     @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateWorkCertificateIsolated(Long employeeProfileId,
-                                                                     Long generatedBy) {
-        return generateAttestationTravailPdf(employeeProfileId, null, generatedBy);
+    public GeneratedDocumentResponse generateCertificatTravailPdf(
+            Long employeeProfileId,
+            com.daf360.rh.dto.pdf.OffboardingPdfData.WorkCertificateData input,
+            Long generatedBy) {
+
+        EmployeeDataDto emp     = loadEmployeeData(employeeProfileId);
+        String          docRef  = generateDocumentRef("RH-CT", emp.getPaysId());
+        String          verCode = generateVerificationCode();
+
+        Map<String, String> params = loadSignatoryParams(emp.getPaysId());
+        Map<String, Object> data   = buildCommonData(emp, toDgParameters(params), docRef, verCode);
+        HrDocumentWording.Signatory gerant = HrDocumentWording.gerantSignatory(params);
+        data.put("gerantName",    gerant.name());
+        data.put("gerantCin",     gerant.cin());
+        data.put("gerantCinCity", gerant.cinCity());
+        data.put("gerantCinDate", gerant.cinDate());
+        data.put("gerantTitle",   gerant.title());
+
+        String jobTitle = emp.getGrade() != null && !emp.getGrade().isBlank() ? emp.getGrade() : emp.getDiscipline();
+        data.put("jobTitle",              jobTitle);
+        data.put("dePosition",            HrDocumentWording.dePosition(jobTitle));
+        data.put("startDate",             formatDateFr(emp.getHireDate()));
+        data.put("endDate",               formatDateFr(input.endDate()));
+        data.put("contractDurationLabel", HrDocumentWording.contractDurationLabel(emp.getContractType(), false));
+        data.put("departureReason",       departureReasonFr(input.departureReason()));
+
+        byte[] bytes = pdfClient.generatePdf("certificat-travail", data);
+        return saveGeneratedDocument(null, "OFFBOARDING_WORK_CERTIFICATE", bytes, verCode,
+                generatedBy, emp.getFullName());
     }
 
     /** Departure codes are stored raw on the instance; the French labels live in the UI only. */
@@ -603,7 +639,7 @@ public class PdfDocumentService {
     }
 
     /**
-     * "mille deux cents dinars et 450 millimes" — the amount spelled out, as a receipt for
+     * "mille deux cents dinars tunisiens et 450 millimes" — the amount spelled out, as a receipt for
      * solde de tout compte is expected to carry. NumberToWordsFr only handles the integer part,
      * so the fraction is appended in figures, which is how the millimes are normally written.
      */
@@ -612,7 +648,8 @@ public class PdfDocumentService {
         String words = NumberToWordsFr.convert(amount.abs());
         int fraction = amount.abs().remainder(BigDecimal.ONE)
                 .movePointRight(3).setScale(0, java.math.RoundingMode.HALF_UP).intValue();
-        String unit = "EG".equalsIgnoreCase(String.valueOf(iso)) ? "livres égyptiennes" : "dinars";
+        // « dinars tunisiens », as the Word model 05 writes the amount in words.
+        String unit = "EG".equalsIgnoreCase(String.valueOf(iso)) ? "livres égyptiennes" : "dinars tunisiens";
         StringBuilder sb = new StringBuilder();
         if (amount.signum() < 0) sb.append("moins ");
         sb.append(words).append(" ").append(unit);
@@ -695,6 +732,9 @@ public class PdfDocumentService {
                     .hireDate(toLocalDate(rs.getObject("hire_date")))
                     .probationEndDate(toLocalDate(rs.getObject("probation_end_date")))
                     .contractEndDate(toLocalDate(rs.getObject("contract_end_date")))
+                    .dateOfBirth(toLocalDate(rs.getObject("date_of_birth")))
+                    .nationality(rs.getString("nationality"))
+                    .personalAddress(rs.getString("personal_address"))
                     .bankName(rs.getString("bank_name"))
                     .rib(rs.getString("rib"))
                     .iban(rs.getString("iban"))
@@ -707,11 +747,20 @@ public class PdfDocumentService {
     }
 
     private DgParametersDto loadDgParameters(Long paysId) {
+        return toDgParameters(loadSignatoryParams(paysId));
+    }
+
+    /** The DG_* and GERANT_* keys of this country, raw (a key created empty stays ""). */
+    private Map<String, String> loadSignatoryParams(Long paysId) {
         Map<String, String> params = new HashMap<>();
         List<Map<String, Object>> rows = jdbc.queryForList(DG_SQL, paysId);
         for (Map<String, Object> row : rows) {
             params.put((String) row.get("cle"), (String) row.get("valeur"));
         }
+        return params;
+    }
+
+    private DgParametersDto toDgParameters(Map<String, String> params) {
         return DgParametersDto.builder()
                 .dgName(params.getOrDefault("DG_NAME",     "________"))
                 .dgCin(params.getOrDefault("DG_CIN",       "________"))
@@ -730,7 +779,13 @@ public class PdfDocumentService {
         data.put("dgCinDate",        dg.getDgCinDate());
         data.put("dgTitle",          dg.getDgTitle());
         data.put("civilite",         deriveCivilite(emp.getGender()));
+        data.put("civiliteLongue",   HrDocumentWording.civiliteLongue(emp.getGender(), false));
         data.put("fullName",         emp.getFullName());
+        // Word models (rh V152). No place of birth exists in the profile: left blank to fill by hand.
+        data.put("nationality",      emp.getNationality() != null && !emp.getNationality().isBlank() ? emp.getNationality() : "________");
+        data.put("address",          emp.getPersonalAddress() != null && !emp.getPersonalAddress().isBlank() ? emp.getPersonalAddress().trim() : "________");
+        data.put("birthDate",        formatDateFr(emp.getDateOfBirth()));
+        data.put("birthCity",        "________");
         data.put("nationalId",       emp.getNationalId() != null ? emp.getNationalId() : "________");
         data.put("cinCity",          emp.getCinCity()   != null ? emp.getCinCity()    : "________");
         data.put("cinDate",          emp.getCinDate()   != null ? emp.getCinDate()    : "________");

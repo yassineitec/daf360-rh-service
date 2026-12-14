@@ -37,6 +37,14 @@ public final class OffboardingPdfData {
             String noticePeriodLabel,
             Boolean noticeWorked) { }
 
+    /**
+     * Everything the certificat de travail (Word 06) needs beyond the employee's identity — the
+     * start date and the contract-duration label come from the profile.
+     */
+    public record WorkCertificateData(
+            LocalDate endDate,
+            String departureReason) { }
+
     /** One settlement line. {@code amount} is signed — a negative value is a retenue. */
     public record SettlementLine(
             String label,

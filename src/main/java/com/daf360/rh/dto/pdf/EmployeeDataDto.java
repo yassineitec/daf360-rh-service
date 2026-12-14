@@ -35,6 +35,11 @@ public class EmployeeDataDto {
     private LocalDate probationEndDate;
     private LocalDate contractEndDate;
 
+    // Word models (rh V152): identity block of the solde / certificat de travail.
+    private LocalDate dateOfBirth;
+    private String nationality;
+    private String personalAddress;
+
     private String bankName;
     private String rib;
     private String iban;
