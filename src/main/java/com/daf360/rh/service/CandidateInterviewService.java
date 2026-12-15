@@ -13,6 +13,7 @@ import com.daf360.rh.dto.interview.AssignedInterviewDto;
 import com.daf360.rh.dto.interview.CandidateInterviewDto;
 import com.daf360.rh.dto.interview.CreateInterviewRequest;
 import com.daf360.rh.dto.interview.InterviewAnswerDto;
+import com.daf360.rh.dto.interview.InterviewReportPdfSource;
 import com.daf360.rh.dto.interview.InterviewQuestionDto;
 import com.daf360.rh.dto.interview.InterviewReportDto;
 import com.daf360.rh.dto.interview.MyInterviewEventDto;
@@ -426,6 +427,59 @@ public class CandidateInterviewService {
         interview.setUpdatedAt(OffsetDateTime.now());
         interviewRepo.save(interview);
         return toDtos(List.of(interview), candidate).get(0);
+    }
+
+    /**
+     * The data of ONE PV for its « compte rendu d'entretien » PDF (Word model 03). Same reading
+     * rule as the screen: the PV's author, or an RH reader of every PV — another panel member
+     * must not read a colleague's opinion here either.
+     */
+    @Transactional(readOnly = true)
+    public InterviewReportPdfSource reportPdfSource(Long candidateId, Long interviewId, Long reportId) {
+        CandidateInterview interview = interviewRepo.findById(interviewId)
+                .orElseThrow(() -> new ResourceNotFoundException("CandidateInterview", interviewId));
+        if (!interview.getCandidateId().equals(candidateId)) {
+            throw new ResourceNotFoundException("CandidateInterview", interviewId);
+        }
+        Candidate candidate = loadCandidateWithTenantCheck(candidateId);
+        List<CandidateInterviewReport> reports =
+                reportsByInterview(List.of(interviewId)).getOrDefault(interviewId, List.of());
+        CandidateInterviewReport report = reports.stream()
+                .filter(r -> r.getId().equals(reportId)).findFirst()
+                .orElseThrow(() -> new ResourceNotFoundException("CandidateInterviewReport", reportId));
+        Long me = access.currentUserId();
+        if (!access.canReadAllReports() && (me == null || !me.equals(report.getAuthorUserId()))) {
+            throw new AccessDeniedException("Seuls l'auteur du PV et les RH peuvent télécharger ce compte rendu");
+        }
+
+        InterviewType type = typeRepo.findById(interview.getInterviewTypeId()).orElse(null);
+        List<Long> panel = effectivePanel(interview, panelOf(interviewId));
+        Set<Long> ids = new LinkedHashSet<>(panel);
+        ids.add(report.getAuthorUserId());
+        Map<Long, String> names = userNames(ids);
+        List<String> evaluators = panel.stream().map(names::get).filter(java.util.Objects::nonNull).toList();
+        List<InterviewAnswerDto> answers = answersOf(List.of(report)).getOrDefault(report.getId(), List.of());
+
+        // Stored as the wall-clock time in UTC form (see realStart): read it back as entered.
+        java.time.LocalDateTime when = interview.getScheduledAt() != null
+                ? interview.getScheduledAt().withOffsetSameInstant(java.time.ZoneOffset.UTC).toLocalDateTime()
+                : null;
+        java.time.ZoneId zone = paysTimezoneService.zoneFor(candidate.getPaysId());
+        java.time.LocalDate validatedOn = interview.getValidatedAt() != null
+                ? interview.getValidatedAt().atZoneSameInstant(zone != null ? zone : java.time.ZoneOffset.UTC).toLocalDate()
+                : null;
+
+        return new InterviewReportPdfSource(
+                candidate.getPaysId(), interviewId, reports.indexOf(report) + 1,
+                fullName(candidate), candidate.getAppliedPosition(),
+                candidate.getAppliedGrade() != null ? candidate.getAppliedGrade().getLabelFr() : null,
+                type != null ? type.getName() : null, evaluators,
+                when, interview.getLocation(),
+                interview.getGraphJoinUrl() != null && !interview.getGraphJoinUrl().isBlank(),
+                names.get(report.getAuthorUserId()), report.getSummary(), report.getOpinion().name(),
+                answers,
+                interview.getResult() != null ? interview.getResult().name() : null,
+                validatedOn, interview.getValidationComment());
     }
 
     /**
