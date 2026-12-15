@@ -68,7 +68,7 @@ personne ne doit être recopié dans le code, les modèles ou les tests).
 - **rh-frontend** : bouton + i18n.
 
 ## Erreurs
-- PV / entretien / candidat introuvable ou incohérent → 404 ; droits → 403 ; pdf-service indisponible → 502 avec
+- PV / entretien / candidat introuvable ou incohérent → 404 ; droits → 403 ; pdf-service indisponible → 503 avec
   message clair (comportement existant des autres documents).
 
 ## Tests / vérification
