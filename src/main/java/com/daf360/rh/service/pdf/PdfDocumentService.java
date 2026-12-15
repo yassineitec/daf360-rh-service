@@ -623,6 +623,19 @@ public class PdfDocumentService {
                 generatedBy, emp.getFullName());
     }
 
+    /**
+     * « Compte rendu d'entretien » of one PV (ARX Word model 03). Generated on demand and not
+     * archived: generated_documents hangs off an employee, and a candidate is not one yet.
+     * Signed off by the DG_* signatory of the candidate's country.
+     */
+    public byte[] generateInterviewReportPdf(com.daf360.rh.dto.interview.InterviewReportPdfSource source) {
+        DgParametersDto dg = loadDgParameters(source.paysId());
+        String name  = dg.getDgName()  == null || dg.getDgName().isBlank()  ? "________" : dg.getDgName();
+        String title = dg.getDgTitle() == null || dg.getDgTitle().isBlank() ? "________" : dg.getDgTitle();
+        Map<String, Object> data = InterviewReportPdfFormatter.toData(source, name, title);
+        return pdfClient.generatePdf("compte-rendu-entretien", data);
+    }
+
     /** Departure codes are stored raw on the instance; the French labels live in the UI only. */
     private String departureReasonFr(String code) {
         if (code == null || code.isBlank()) return "";

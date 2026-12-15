@@ -9,20 +9,28 @@ import com.daf360.rh.dto.interview.CreateInterviewRequest;
 import com.daf360.rh.dto.interview.MyInterviewEventDto;
 import com.daf360.rh.dto.interview.UpdateInterviewRequest;
 import com.daf360.rh.dto.interview.UserPickerDto;
+import com.daf360.rh.dto.interview.InterviewReportPdfSource;
 import com.daf360.rh.service.CandidateInterviewService;
+import com.daf360.rh.service.pdf.PdfDocumentService;
+import com.daf360.rh.service.pdf.PdfGenerationException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequiredArgsConstructor
 public class CandidateInterviewController {
 
     private final CandidateInterviewService service;
+    private final PdfDocumentService pdfDocumentService;
 
     @GetMapping("/api/hr/interviews/users")
     public List<UserPickerDto> interviewUsers(@RequestParam Long paysId) {
@@ -65,6 +73,24 @@ public class CandidateInterviewController {
     public List<InterviewQuestionDto> questionnaire(@PathVariable Long candidateId,
                                                     @PathVariable Long interviewId) {
         return service.questionnaireFor(candidateId, interviewId);
+    }
+
+    /** « Compte rendu d'entretien » PDF of one PV (Word model 03): its author, or an RH reader. */
+    @GetMapping("/api/hr/candidates/{candidateId}/interviews/{interviewId}/reports/{reportId}/pdf")
+    public ResponseEntity<?> reportPdf(@PathVariable Long candidateId,
+                                       @PathVariable Long interviewId,
+                                       @PathVariable Long reportId) {
+        InterviewReportPdfSource source = service.reportPdfSource(candidateId, interviewId, reportId);
+        try {
+            byte[] pdf = pdfDocumentService.generateInterviewReportPdf(source);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.APPLICATION_PDF)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"compte-rendu-entretien-"
+                            + interviewId + "-" + source.reportRank() + ".pdf\"")
+                    .body(pdf);
+        } catch (PdfGenerationException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", e.getMessage()));
+        }
     }
 
     /** RH decides PASS / FAIL after reading the PVs (V132, RH_VALIDATE_INTERVIEW). */
