@@ -68,6 +68,23 @@ class PdfDocumentServiceInterviewReportTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void activeEntretienTemplate_winsOverTheBuiltInModel() {
+        when(jdbc.queryForList(contains("parameter_sets"), eq(179L))).thenReturn(java.util.List.of());
+        when(documentTemplateService.renderInterviewReport(eq(179L), anyMap()))
+            .thenReturn(java.util.Optional.of(new byte[] {9, 9}));
+
+        byte[] pdf = service.generateInterviewReportPdf(src());
+
+        assertThat(pdf).containsExactly(9, 9);
+        ArgumentCaptor<Map<String, String>> vars = ArgumentCaptor.forClass(Map.class);
+        verify(documentTemplateService).renderInterviewReport(eq(179L), vars.capture());
+        assertThat(vars.getValue()).containsEntry("interview.reference", "ARX-RH-REC-2026-042-1")
+            .containsEntry("company.dgName", "________");
+        verify(pdfClient, never()).generatePdf(anyString(), anyMap());
+    }
+
+    @Test
     void missingOrBlankSignatory_fallsBackToBlanks() {
         when(jdbc.queryForList(contains("parameter_sets"), eq(179L))).thenReturn(List.of(
             Map.of("cle", "DG_NAME", "valeur", "")));

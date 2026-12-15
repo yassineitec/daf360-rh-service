@@ -43,4 +43,7 @@ public interface DocumentTemplateRepository extends JpaRepository<DocumentTempla
     /** Production render lookup — one row per (pays, name, lang) so a document can be
      * generated in either language (see DocumentTemplateService.renderByName()). */
     Optional<DocumentTemplate> findFirstByPaysIdAndNameAndLangAndIsActiveTrue(Long paysId, String name, String lang);
+
+    /** The country's active template of a category (ENTRETIEN: « compte rendu d'entretien »). */
+    Optional<DocumentTemplate> findFirstByPaysIdAndCategoryAndIsActiveTrueOrderByIdAsc(Long paysId, String category);
 }

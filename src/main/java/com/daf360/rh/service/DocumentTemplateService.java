@@ -201,6 +201,7 @@ public class DocumentTemplateService {
         requireProfileInScope(employeeProfileId);
         Map<String, String> ctx = resolveContext(employeeProfileId, tmpl.getPaysId(), tmpl.getLang());
         putAdvanceSamples(ctx, tmpl.getLang());
+        putInterviewSamples(ctx);
         String resolved = replaceVariables(tmpl.getHtmlContent(), ctx);
         return pdfClient.generatePdfFromHtml(resolved, sanitizeFilename(tmpl.getName()) + ".pdf");
     }
@@ -231,6 +232,58 @@ public class DocumentTemplateService {
                   + "<tr><td>3</td><td>mars 2027</td><td>500,000 TND</td></tr></table>");
     }
 
+    /** Category of the « compte rendu d'entretien » templates (one per country, Word model 03). */
+    public static final String INTERVIEW_CATEGORY = "ENTRETIEN";
+
+    /**
+     * « Compte rendu d'entretien » of one PV from the country's active ENTRETIEN template, if the
+     * admin kept one; empty → the caller falls back on pdf-service's built-in model. No employee
+     * profile behind a candidate: the context is the {{interview.*}} / signatory variables built
+     * by InterviewReportPdfFormatter.toTemplateVars, plus the date.* ones.
+     */
+    @Transactional(readOnly = true)
+    public Optional<byte[]> renderInterviewReport(Long paysId, Map<String, String> vars) {
+        return repo.findFirstByPaysIdAndCategoryAndIsActiveTrueOrderByIdAsc(paysId, INTERVIEW_CATEGORY)
+                .map(tmpl -> {
+                    Map<String, String> ctx = new HashMap<>(vars);
+                    putDateVars(ctx);
+                    return pdfClient.generatePdfFromHtml(replaceVariables(tmpl.getHtmlContent(), ctx),
+                            sanitizeFilename(tmpl.getName()) + ".pdf");
+                });
+    }
+
+    private static void putDateVars(Map<String, String> ctx) {
+        LocalDate today = LocalDate.now();
+        ctx.putIfAbsent("date.today", today.format(DATE_FR));
+        ctx.putIfAbsent("date.year", String.valueOf(today.getYear()));
+    }
+
+    /**
+     * Sample values for the interview.* variables (ENTRETIEN templates) in the admin previews —
+     * the real ones exist only for a submitted PV. Same shape as the real ones (pre-rendered rows
+     * and boxes), so the preview shows the layout as it will print.
+     */
+    private static void putInterviewSamples(Map<String, String> ctx) {
+        ctx.putIfAbsent("interview.reference",   "ARX-RH-REC-2026-001-1");
+        ctx.putIfAbsent("interview.year",        String.valueOf(LocalDate.now().getYear()));
+        ctx.putIfAbsent("interview.candidate",   "[Nom et Prénom du Candidat]");
+        ctx.putIfAbsent("interview.posteVise",   "[Intitulé du Poste] — Niveau : [Confirmé]");
+        ctx.putIfAbsent("interview.type",        "[Type d'entretien]");
+        ctx.putIfAbsent("interview.evaluators",  "[Évaluateur A], [Évaluateur B]");
+        ctx.putIfAbsent("interview.dateLieu",    "Le 10/12/2026 à 09:30 — Tunis");
+        ctx.putIfAbsent("interview.rows",
+                "<tr><td class=\"c1\"><b>[Question notée]</b></td><td class=\"c2\">4 / 5</td><td class=\"c3\"></td></tr>"
+                + "<tr><td class=\"c1\"><b>[Question notée]</b></td><td class=\"c2\">3 / 5</td><td class=\"c3\"></td></tr>"
+                + "<tr><td class=\"c1\"><b>[Question à choix]</b></td><td class=\"c2\">—</td><td class=\"c3\">[Option choisie]</td></tr>"
+                + "<tr><td class=\"c1\"><b>[Question texte]</b></td><td class=\"c2\">—</td><td class=\"c3\">[Réponse de l'évaluateur]</td></tr>");
+        ctx.putIfAbsent("interview.avis",
+                "<span class=\"box on\"></span>Retenir<span class=\"box\"></span>Dossier en attente<span class=\"box\"></span>Non retenu");
+        ctx.putIfAbsent("interview.globalScore", "SCORE GLOBAL : 7 / 10");
+        ctx.putIfAbsent("interview.summary",     "[Synthèse de l'évaluateur : points forts, points de vigilance, étapes suivantes]");
+        ctx.putIfAbsent("interview.author",      "[Nom de l'évaluateur]");
+        ctx.putIfAbsent("interview.validation",  "<div class=\"dec\">Décision : Validé — le 11/12/2026</div>");
+    }
+
     /** The language of the active template of this name for this country, if any. */
     @Transactional(readOnly = true)
     public Optional<String> activeLang(String name, Long paysId) {
@@ -243,6 +296,7 @@ public class DocumentTemplateService {
         requireProfileInScope(employeeProfileId);
         Map<String, String> ctx = resolveContext(employeeProfileId, effectivePaysId, lang);
         putAdvanceSamples(ctx, lang);
+        putInterviewSamples(ctx);
         String resolved = replaceVariables(htmlContent, ctx);
         return pdfClient.generatePdfFromHtml(resolved, "apercu.pdf");
     }

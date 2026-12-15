@@ -84,6 +84,23 @@ public final class DocumentVariableCatalog {
         new VariableDef("advance.lastDeductionMonth",          "Dernière mensualité (mois)",        "Avance sur salaire"),
         new VariableDef("advance.scheduleTable",               "Échéancier (tableau)",              "Avance sur salaire"),
 
+        // ── Compte rendu d'entretien (maquettes de catégorie ENTRETIEN, une par PV) ──
+        // rows / avis / globalScore / validation arrivent déjà mis en forme (HTML) : le moteur
+        // ne connaît ni boucle ni condition. company.dgName / dgTitle = signataire du pays.
+        new VariableDef("interview.reference",                 "Référence (ARX-RH-REC-…)",          "Entretien"),
+        new VariableDef("interview.year",                      "Année de l'entretien",              "Entretien"),
+        new VariableDef("interview.candidate",                 "Candidat(e)",                       "Entretien"),
+        new VariableDef("interview.posteVise",                 "Poste visé — niveau",               "Entretien"),
+        new VariableDef("interview.type",                      "Type d'entretien",                  "Entretien"),
+        new VariableDef("interview.evaluators",                "Évaluateur(s)",                     "Entretien"),
+        new VariableDef("interview.dateLieu",                  "Date & lieu / modalité",            "Entretien"),
+        new VariableDef("interview.rows",                      "Lignes du tableau d'évaluation (<tr>)", "Entretien"),
+        new VariableDef("interview.avis",                      "Avis (3 cases, une cochée)",        "Entretien"),
+        new VariableDef("interview.globalScore",               "Score global (vide sans note)",     "Entretien"),
+        new VariableDef("interview.summary",                   "Synthèse du PV",                    "Entretien"),
+        new VariableDef("interview.author",                    "Évaluateur auteur du PV",           "Entretien"),
+        new VariableDef("interview.validation",                "Décision RH (vide si non validé)",  "Entretien"),
+
         // ── Date ──────────────────────────────────────────────────────────────
         new VariableDef("date.today",                          "Date du jour (jj/mm/aaaa)",         "Date"),
         new VariableDef("date.day",                            "Jour (numérique)",                  "Date"),

@@ -107,6 +107,32 @@ class InterviewReportPdfFormatterTest {
     }
 
     @Test
+    void templateVars_preRenderRowsAndBoxes_andEscapeHtml() {
+        Map<String, String> v = InterviewReportPdfFormatter.toTemplateVars(
+                source(List.of(rating("Note <b>", "4", 5), text("Avis", "a & b\nligne 2")),
+                        "RESERVED", "PASS", "Tunis", false, null), "Signataire", "Titre");
+
+        assertThat(v.get("interview.reference")).isEqualTo("ARX-RH-REC-2026-042-2");
+        assertThat(v.get("interview.rows"))
+                .contains("<td class=\"c1\"><b>Note &lt;b&gt;</b></td><td class=\"c2\">4 / 5</td>")
+                .contains("<td class=\"c3\">a &amp; b<br>ligne 2</td>");
+        assertThat(v.get("interview.avis")).isEqualTo(
+                "<span class=\"box\"></span>Retenir<span class=\"box on\"></span>Dossier en attente<span class=\"box\"></span>Non retenu");
+        assertThat(v.get("interview.globalScore")).isEqualTo("SCORE GLOBAL : 4 / 5");
+        assertThat(v.get("interview.validation")).contains("Décision : Validé — le 11/12/2026").contains("class=\"muted\">OK");
+        assertThat(v.get("company.dgName")).isEqualTo("Signataire");
+    }
+
+    @Test
+    void templateVars_withoutAnswers_noScore_notValidated() {
+        Map<String, String> v = InterviewReportPdfFormatter.toTemplateVars(
+                source(List.of(), "FAVORABLE", null, "Tunis", false, null), "S", "T");
+        assertThat(v.get("interview.rows")).contains("colspan=\"3\"").contains("Aucune question");
+        assertThat(v.get("interview.globalScore")).isEmpty();
+        assertThat(v.get("interview.validation")).isEmpty();
+    }
+
+    @Test
     void emptyAnswers_areDashes() {
         Map<String, Object> d = InterviewReportPdfFormatter.toData(
                 source(List.of(text("Q", "  "), multi("M", List.of())), "FAVORABLE", null, "Tunis", false, null), "S", "T");

@@ -76,3 +76,20 @@ personne ne doit être recopié dans le code, les modèles ou les tests).
   repli signataire) et des contrôles d'accès (auteur, lecteur RH, autre membre du panel → 403).
 - Front : spec du bouton (visible pour chaque PV visible).
 - Rendu réel en local (conteneurs reconstruits) d'un PV de test, converti en image et comparé au rendu du Word 03.
+
+## Révision 2 (2026-12-15) — maquette modifiable dans « Maquettes documents »
+Décision utilisateur : le compte rendu doit apparaître dans l'admin « Maquettes documents ».
+- Nouvelle catégorie de maquette **ENTRETIEN** ; maquette « Compte rendu d'entretien » créée par
+  `db-rh/migration/V153__interview_report_template.sql` pour chaque pays ayant des types d'entretien
+  (contenu = mise en page du modèle intégré, charte Word 03).
+- Rendu : maquette ENTRETIEN active du pays du candidat (`DocumentTemplateService.renderInterviewReport`) ;
+  absente/inactive → repli sur le modèle intégré pdf-service.
+- Le moteur des maquettes ne fait que remplacer des `{{variables}}` : les parties dynamiques arrivent
+  pré-rendues (HTML échappé) — `interview.rows` (lignes `<tr>` 3 colonnes), `interview.avis` (3 cases,
+  classes `box` / `box on`), `interview.globalScore` (vide sans note), `interview.validation` (vide si non
+  validé). Variables simples : `interview.reference|year|candidate|posteVise|type|evaluators|dateLieu|summary|author`,
+  signataire `company.dgName` / `company.dgTitle`. Listées dans le catalogue des variables (groupe « Entretien »),
+  valeurs fictives dans les aperçus de l'admin.
+- Limite : le style à l'intérieur des lignes et des cases est fixé par le code (classes CSS c1/c2/c3/empty,
+  box/on, dec/muted à définir dans la maquette).
+- Front : catégorie « Entretien » dans la liste des catégories (FR/EN).

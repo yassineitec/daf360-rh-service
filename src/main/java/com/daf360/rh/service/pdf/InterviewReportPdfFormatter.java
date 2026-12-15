@@ -93,6 +93,67 @@ public final class InterviewReportPdfFormatter {
         return d;
     }
 
+    /**
+     * The same PV as {{interview.*}} variables for an admin-editable « Maquettes documents »
+     * template (category ENTRETIEN). The simple string-replace engine has no loops nor
+     * conditions, so the two dynamic parts arrive pre-rendered: {@code interview.rows} (the
+     * table rows) and {@code interview.avis} (the three boxes). Everything is HTML-escaped.
+     */
+    @SuppressWarnings("unchecked")
+    public static Map<String, String> toTemplateVars(InterviewReportPdfSource s, String signatoryName, String signatoryTitle) {
+        Map<String, Object> d = toData(s, signatoryName, signatoryTitle);
+        Map<String, String> v = new HashMap<>();
+        v.put("interview.reference", esc(d.get("documentRef")));
+        v.put("interview.year", esc(d.get("year")));
+        v.put("interview.candidate", esc(d.get("candidateName")));
+        v.put("interview.posteVise", esc(d.get("posteVise")));
+        v.put("interview.type", esc(d.get("interviewType")));
+        v.put("interview.evaluators", esc(d.get("evaluators")));
+        v.put("interview.dateLieu", esc(d.get("dateLieu")));
+
+        StringBuilder rows = new StringBuilder();
+        List<Map<String, String>> list = (List<Map<String, String>>) d.get("rows");
+        if (list.isEmpty()) {
+            rows.append("<tr><td colspan=\"3\" class=\"empty\">Aucune question n’a été renseignée pour cet entretien.</td></tr>");
+        }
+        for (Map<String, String> r : list) {
+            rows.append("<tr><td class=\"c1\"><b>").append(esc(r.get("label"))).append("</b></td>")
+                .append("<td class=\"c2\">").append(esc(r.get("score"))).append("</td>")
+                .append("<td class=\"c3\">").append(br(esc(r.get("observations")))).append("</td></tr>");
+        }
+        v.put("interview.rows", rows.toString());
+        v.put("interview.avis",
+                box((Boolean) d.get("opinionRetenir")) + "Retenir"
+                + box((Boolean) d.get("opinionAttente")) + "Dossier en attente"
+                + box((Boolean) d.get("opinionNonRetenu")) + "Non retenu");
+        v.put("interview.globalScore", (Boolean) d.get("hasGlobalScore") ? "SCORE GLOBAL : " + esc(d.get("globalScore")) : "");
+        v.put("interview.summary", br(esc(d.get("summary"))));
+        v.put("interview.author", esc(d.get("authorName")));
+        String validation = "";
+        if ((Boolean) d.get("validated")) {
+            validation = "<div class=\"dec\">" + esc(d.get("validationLine")) + "</div>";
+            String comment = (String) d.get("validationComment");
+            if (!comment.isEmpty()) validation += "<div class=\"muted\">" + br(esc(comment)) + "</div>";
+        }
+        v.put("interview.validation", validation);
+        v.put("company.dgName", esc(signatoryName));
+        v.put("company.dgTitle", esc(signatoryTitle));
+        return v;
+    }
+
+    private static String box(boolean on) {
+        return on ? "<span class=\"box on\"></span>" : "<span class=\"box\"></span>";
+    }
+
+    private static String br(String s) {
+        return s.replace("\n", "<br>");
+    }
+
+    static String esc(Object o) {
+        if (o == null) return "";
+        return o.toString().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
+    }
+
     private static String dateLieu(InterviewReportPdfSource s) {
         String when = s.scheduledAt() != null
                 ? "Le " + DATE.format(s.scheduledAt()) + " à " + TIME.format(s.scheduledAt()) : null;

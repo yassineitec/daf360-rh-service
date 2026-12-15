@@ -632,8 +632,12 @@ public class PdfDocumentService {
         DgParametersDto dg = loadDgParameters(source.paysId());
         String name  = dg.getDgName()  == null || dg.getDgName().isBlank()  ? "________" : dg.getDgName();
         String title = dg.getDgTitle() == null || dg.getDgTitle().isBlank() ? "________" : dg.getDgTitle();
-        Map<String, Object> data = InterviewReportPdfFormatter.toData(source, name, title);
-        return pdfClient.generatePdf("compte-rendu-entretien", data);
+        // The country's « Maquettes documents » template (category ENTRETIEN) when the admin kept
+        // one active, else pdf-service's built-in model.
+        return documentTemplateService
+                .renderInterviewReport(source.paysId(), InterviewReportPdfFormatter.toTemplateVars(source, name, title))
+                .orElseGet(() -> pdfClient.generatePdf("compte-rendu-entretien",
+                        InterviewReportPdfFormatter.toData(source, name, title)));
     }
 
     /** Departure codes are stored raw on the instance; the French labels live in the UI only. */
