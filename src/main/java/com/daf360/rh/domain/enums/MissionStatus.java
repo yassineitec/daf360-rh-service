@@ -4,7 +4,9 @@ package com.daf360.rh.domain.enums;
  * Lifecycle of a mission (see {@link com.daf360.rh.domain.Mission}).
  * Matches CK_Mission_Status in DAF360_HR.missions (V78).
  *
- * PENDING_HR       → planned by a manager, waiting for RH to price it (billeterie).
+ * PENDING_VALIDATION → planned (V154), waiting for the billeterie to accept the request
+ *                    (« Frais des missions » › Demandes). Refused → REJECTED_HR.
+ * PENDING_HR       → request accepted, waiting for RH to price it (billeterie, « À traiter »).
  * REJECTED_HR      → RH refused it; {@code hrNotes} says why. Terminal.
  * PENDING_FINANCE  → RH validated and priced it, waiting for the finance decision.
  * APPROVED         → finance approved. The ONLY status the employee's calendar shows.
@@ -13,6 +15,7 @@ package com.daf360.rh.domain.enums;
  *                    accepted employee cancellation request). Terminal.
  */
 public enum MissionStatus {
+    PENDING_VALIDATION,
     PENDING_HR,
     REJECTED_HR,
     PENDING_FINANCE,

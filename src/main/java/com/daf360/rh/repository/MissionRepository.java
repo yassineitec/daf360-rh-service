@@ -78,7 +78,8 @@ public interface MissionRepository extends JpaRepository<Mission, Long> {
             SELECT m FROM Mission m
             WHERE m.employeeUserId = :userId
               AND m.id <> :excludeId
-              AND m.status IN (com.daf360.rh.domain.enums.MissionStatus.PENDING_HR,
+              AND m.status IN (com.daf360.rh.domain.enums.MissionStatus.PENDING_VALIDATION,
+                               com.daf360.rh.domain.enums.MissionStatus.PENDING_HR,
                                com.daf360.rh.domain.enums.MissionStatus.PENDING_FINANCE,
                                com.daf360.rh.domain.enums.MissionStatus.APPROVED)
               AND m.startDate <= :to
@@ -88,6 +89,47 @@ public interface MissionRepository extends JpaRepository<Mission, Long> {
                                   @Param("from") LocalDate from,
                                   @Param("to") LocalDate to,
                                   @Param("excludeId") Long excludeId);
+
+    /**
+     * Page « Missions » without RH_VIEW_ALL_MISSIONS (V154): the missions the caller planned,
+     * travels on, or is the responsable of — whatever their status.
+     */
+    @Query("""
+            SELECT m FROM Mission m
+            WHERE m.createdBy = :userId OR m.employeeUserId = :userId OR m.responsableUserId = :userId
+            ORDER BY m.startDate DESC
+            """)
+    List<Mission> findInvolving(@Param("userId") Long userId);
+
+    /** Page « Missions » with RH_VIEW_ALL_MISSIONS: every mission of these countries. */
+    List<Mission> findByPaysIdInOrderByStartDateDesc(java.util.Collection<Long> paysIds);
+
+    /** Same, for an unfiltered country scope (« Tous les pays »). */
+    List<Mission> findAllByOrderByStartDateDesc();
+
+    /**
+     * « Frais des missions » › À traiter (V154): to price (PENDING_HR), awaiting finance
+     * (PENDING_FINANCE), and approved missions not yet over (« Mission en cours »).
+     * {@code paysIds} null = unfiltered scope — two queries rather than a nullable IN.
+     */
+    @Query("""
+            SELECT m FROM Mission m
+            WHERE m.paysId IN :paysIds
+              AND (m.status IN (com.daf360.rh.domain.enums.MissionStatus.PENDING_HR,
+                                com.daf360.rh.domain.enums.MissionStatus.PENDING_FINANCE)
+                   OR (m.status = com.daf360.rh.domain.enums.MissionStatus.APPROVED AND m.endDate >= :today))
+            ORDER BY m.startDate
+            """)
+    List<Mission> findToHandle(@Param("paysIds") java.util.Collection<Long> paysIds, @Param("today") LocalDate today);
+
+    @Query("""
+            SELECT m FROM Mission m
+            WHERE m.status IN (com.daf360.rh.domain.enums.MissionStatus.PENDING_HR,
+                               com.daf360.rh.domain.enums.MissionStatus.PENDING_FINANCE)
+               OR (m.status = com.daf360.rh.domain.enums.MissionStatus.APPROVED AND m.endDate >= :today)
+            ORDER BY m.startDate
+            """)
+    List<Mission> findToHandleAllPays(@Param("today") LocalDate today);
 
     /** Sentinel for {@link #findOverlapping} when no mission is being edited. */
     Long NO_EXCLUSION = -1L;

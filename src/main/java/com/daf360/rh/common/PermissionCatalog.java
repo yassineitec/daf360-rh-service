@@ -171,6 +171,10 @@ public final class PermissionCatalog {
     public static final String RH_CREATE_MISSION            = "RH_CREATE_MISSION";
     /** RH: the billeterie queue, the expense sheet, the RH validation, the employees' asks. */
     public static final String RH_MANAGE_MISSION_BILLETERIE = "RH_MANAGE_MISSION_BILLETERIE";
+    /** Page « Missions » : ses missions (créées, collaborateur ou responsable) — V154. */
+    public static final String RH_VIEW_MISSIONS             = "RH_VIEW_MISSIONS";
+    /** Page « Missions » : toutes les missions du périmètre pays du rôle — V154. */
+    public static final String RH_VIEW_ALL_MISSIONS         = "RH_VIEW_ALL_MISSIONS";
 
     // ── Temps de travail (régimes & pauses) ───────────────────────────────────
     public static final String ADMIN_REGIMES           = "ADMIN_REGIMES";
@@ -288,7 +292,8 @@ public final class PermissionCatalog {
         // FACT_APPROVE_MISSION_COST is the third code of this process but it is NOT listed
         // here: FACT_* codes belong to the facturation catalog (FactPermissionCatalog), and
         // duplicating it would make it show up twice in role administration.
-        new PermGroup("Missions",            List.of(RH_CREATE_MISSION, RH_MANAGE_MISSION_BILLETERIE)),
+        new PermGroup("Missions",            List.of(RH_CREATE_MISSION, RH_VIEW_MISSIONS, RH_VIEW_ALL_MISSIONS,
+                                                     RH_MANAGE_MISSION_BILLETERIE)),
         new PermGroup("Temps de travail",    List.of(ADMIN_REGIMES, ADMIN_BREAKS)),
         new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_VIEW_IT_ASSETS, RH_MANAGE_IT_ASSETS)),
         new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE,

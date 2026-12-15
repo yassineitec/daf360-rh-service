@@ -100,7 +100,14 @@ public class Mission {
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     @Builder.Default
-    private MissionStatus status = MissionStatus.PENDING_HR;
+    private MissionStatus status = MissionStatus.PENDING_VALIDATION;
+
+    /** Who accepted the request (PENDING_VALIDATION → PENDING_HR) and when — V154. */
+    @Column(name = "request_validated_by")
+    private Long requestValidatedBy;
+
+    @Column(name = "request_validated_at", columnDefinition = "DATETIMEOFFSET(6)")
+    private OffsetDateTime requestValidatedAt;
 
     @Column(name = "hr_validated_by")
     private Long hrValidatedBy;
@@ -138,7 +145,7 @@ public class Mission {
     @PrePersist
     protected void prePersist() {
         if (createdAt == null) createdAt = OffsetDateTime.now();
-        if (status == null)    status    = MissionStatus.PENDING_HR;
+        if (status == null)    status    = MissionStatus.PENDING_VALIDATION;
     }
 
     @PreUpdate

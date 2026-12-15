@@ -43,6 +43,8 @@ public enum NotificationEntityType {
     TELETRAVAIL,
     /** A CIVP → CDI conversion request (V119) — /rh/cdi-conversions/{id}. */
     CDI_CONVERSION,
+    /** Ordre de mission (V154) — MISSION_APPROVED au collaborateur ; lien direct vers le libre-service. */
+    MISSION,
 
     // ── Timesheet (V131) ────────────────────────────────────────────────────────
     // Written by the timesheet app through /api/hr/internal/notifications. Its pages are

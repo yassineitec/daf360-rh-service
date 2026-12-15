@@ -53,11 +53,15 @@ public class MissionController {
         return service.create(request, actorId(auth));
     }
 
-    /** Everything the caller planned. */
+    /**
+     * Page « Missions » (V154): every mission of the role's country scope with
+     * RH_VIEW_ALL_MISSIONS (× the navbar flags `paysId`), otherwise the caller's own — planned,
+     * travelled on, or as responsable. The service decides; this only lets the three codes in.
+     */
     @GetMapping
-    @PreAuthorize("hasAuthority('RH_CREATE_MISSION')")
-    public List<MissionDto> listMine(Authentication auth) {
-        return service.listForManager(actorId(auth));
+    @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_VIEW_MISSIONS','RH_VIEW_ALL_MISSIONS')")
+    public List<MissionDto> listMine(@RequestParam(required = false) List<Long> paysId, Authentication auth) {
+        return service.listVisible(actorId(auth), paysId);
     }
 
     /** The manager calls it off — only while RH has not answered yet. */
@@ -70,6 +74,31 @@ public class MissionController {
     }
 
     // ── RH — billeterie ───────────────────────────────────────────────────────
+
+    /** « Frais des missions » › Demandes (V154): new missions waiting to be accepted. */
+    @GetMapping("/pending-validation")
+    @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
+    public List<MissionDto> pendingValidation(@RequestParam(required = false) List<Long> paysId) {
+        return service.listPendingValidation(paysId);
+    }
+
+    /** Accept the request → « À traiter » (to be priced). Four eyes. */
+    @PostMapping("/{id}/request-validate")
+    @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
+    public MissionDto requestValidate(@PathVariable Long id,
+                                      @Valid @RequestBody MissionDecisionRequest request,
+                                      Authentication auth) {
+        return service.validateRequest(id, request.getNotes(), actorId(auth));
+    }
+
+    /** Refuse the request (reason required). */
+    @PostMapping("/{id}/request-reject")
+    @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
+    public MissionDto requestReject(@PathVariable Long id,
+                                    @Valid @RequestBody MissionDecisionRequest request,
+                                    Authentication auth) {
+        return service.rejectRequest(id, request.getNotes(), actorId(auth));
+    }
 
     @GetMapping("/pending-hr")
     @PreAuthorize("hasAuthority('RH_MANAGE_MISSION_BILLETERIE')")
@@ -210,7 +239,7 @@ public class MissionController {
      * within their country scope (review RH-027, checked in {@link MissionService#getById}).
      */
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_MANAGE_MISSION_BILLETERIE','FACT_APPROVE_MISSION_COST')")
+    @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_VIEW_MISSIONS','RH_VIEW_ALL_MISSIONS','RH_MANAGE_MISSION_BILLETERIE','FACT_APPROVE_MISSION_COST')")
     public MissionDto detail(@PathVariable Long id, Authentication auth) {
         return service.getById(id, actorId(auth));
     }

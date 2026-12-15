@@ -13,6 +13,9 @@ import com.daf360.rh.dto.mission.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.history.HistorySupport;
+import com.daf360.rh.notification.NotificationEntityType;
+import com.daf360.rh.notification.NotificationRoutingService;
+import com.daf360.rh.notification.RoutingContext;
 import com.daf360.rh.repository.MissionChangeRequestRepository;
 import com.daf360.rh.repository.MissionExpenseRepository;
 import com.daf360.rh.repository.MissionRepository;
@@ -60,6 +63,7 @@ public class MissionService {
     private final MissionStatusHistoryRepository historyRepo;
     private final TenantService                  tenantService;
     private final JdbcTemplate                   jdbcTemplate;
+    private final NotificationRoutingService     notificationRoutingService;
 
     private static final Set<String> TRANSPORT_MODES =
             Set.of("AVION", "TRAIN", "BUS", "VOITURE", "BATEAU", "AUTRE");
@@ -122,11 +126,13 @@ public class MissionService {
                 .countryLabel(trimToNull(req.getCountryLabel()))
                 .city(req.getCity().trim())
                 .address(trimToNull(req.getAddress()))
-                .status(MissionStatus.PENDING_HR)
+                // V154: a new mission is a REQUEST first — the billeterie accepts it (« Demandes »)
+                // before anyone prices it.
+                .status(MissionStatus.PENDING_VALIDATION)
                 .build();
 
         Mission saved = missionRepo.save(mission);
-        trace(saved, null, MissionStatus.PENDING_HR, callerId, "Mission planifiée");
+        trace(saved, null, MissionStatus.PENDING_VALIDATION, callerId, "Mission planifiée");
         return toDto(saved, false);
     }
 
@@ -134,6 +140,22 @@ public class MissionService {
     @Transactional(readOnly = true)
     public List<MissionDto> listForManager(Long callerId) {
         return toDtos(missionRepo.findByCreatedByOrderByStartDateDesc(callerId));
+    }
+
+    /**
+     * Page « Missions » (V154). With RH_VIEW_ALL_MISSIONS: every mission of the countries the
+     * caller's role covers, narrowed by the navbar flags. Otherwise (RH_VIEW_MISSIONS or
+     * RH_CREATE_MISSION): the missions they planned, travel on, or are the responsable of.
+     */
+    @Transactional(readOnly = true)
+    public List<MissionDto> listVisible(Long callerId, List<Long> requestedPaysIds) {
+        if (hasAuthority(PermissionCatalog.RH_VIEW_ALL_MISSIONS)) {
+            List<Long> paysIds = tenantService.resolvePaysList(requestedPaysIds);
+            return toDtos(paysIds == null
+                    ? missionRepo.findAllByOrderByStartDateDesc()
+                    : missionRepo.findByPaysIdInOrderByStartDateDesc(paysIds));
+        }
+        return toDtos(missionRepo.findInvolving(callerId));
     }
 
     /**
@@ -147,7 +169,10 @@ public class MissionService {
             throw new AppException(ErrorCode.FORBIDDEN,
                     "Seul le manager qui a planifié cette mission peut l'annuler");
         }
-        if (mission.getStatus() != MissionStatus.PENDING_HR) {
+        // V154: still cancellable while it is a request or waiting to be priced — not once the
+        // costs went to finance.
+        if (mission.getStatus() != MissionStatus.PENDING_VALIDATION
+                && mission.getStatus() != MissionStatus.PENDING_HR) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission est déjà en cours de traitement — passez par RH");
         }
@@ -168,10 +193,60 @@ public class MissionService {
      * l'utilisateur pour tout rôle non-ALL.
      */
     public List<MissionDto> listPendingHr(List<Long> requestedPaysIds) {
+        // V154 « À traiter »: to price, awaiting finance, and approved missions not over yet.
+        List<Long> paysIds = tenantService.resolvePaysList(requestedPaysIds);
+        LocalDate today = LocalDate.now();
+        return toDtos(paysIds == null
+                ? missionRepo.findToHandleAllPays(today)
+                : missionRepo.findToHandle(paysIds, today));
+    }
+
+    /** « Frais des missions » › Demandes (V154): the new missions waiting to be accepted. */
+    @Transactional(readOnly = true)
+    public List<MissionDto> listPendingValidation(List<Long> requestedPaysIds) {
         List<Long> paysIds = tenantService.resolvePaysList(requestedPaysIds);
         return toDtos(paysIds == null
-                ? missionRepo.findByStatusOrderByStartDateAsc(MissionStatus.PENDING_HR)
-                : missionRepo.findByStatusAndPaysIdInOrderByStartDateAsc(MissionStatus.PENDING_HR, paysIds));
+                ? missionRepo.findByStatusOrderByStartDateAsc(MissionStatus.PENDING_VALIDATION)
+                : missionRepo.findByStatusAndPaysIdInOrderByStartDateAsc(MissionStatus.PENDING_VALIDATION, paysIds));
+    }
+
+    /**
+     * The billeterie accepts the request: the mission moves to « À traiter » to be priced.
+     * Four eyes — not on a mission one travels on or planned.
+     */
+    public MissionDto validateRequest(Long missionId, String notes, Long callerId) {
+        Mission mission = loadForDesk(missionId);
+        assertNotOwnMission(mission, callerId);
+        requireStatus(mission, MissionStatus.PENDING_VALIDATION);
+        mission.setStatus(MissionStatus.PENDING_HR);
+        mission.setRequestValidatedBy(callerId);
+        mission.setRequestValidatedAt(OffsetDateTime.now());
+        Mission saved = missionRepo.save(mission);
+        trace(saved, MissionStatus.PENDING_VALIDATION, MissionStatus.PENDING_HR, callerId,
+              trimToNull(notes) == null ? "Demande validée" : "Demande validée — " + notes.trim());
+        return toDto(saved, true);
+    }
+
+    /** The billeterie refuses the request. Terminal (REJECTED_HR), reason required. */
+    public MissionDto rejectRequest(Long missionId, String notes, Long callerId) {
+        Mission mission = loadForDesk(missionId);
+        requireStatus(mission, MissionStatus.PENDING_VALIDATION);
+        assertReason(notes, "Motif de refus obligatoire");
+        mission.setStatus(MissionStatus.REJECTED_HR);
+        mission.setHrValidatedBy(callerId);
+        mission.setHrValidatedAt(OffsetDateTime.now());
+        mission.setHrNotes(notes.trim());
+        Mission saved = missionRepo.save(mission);
+        trace(saved, MissionStatus.PENDING_VALIDATION, MissionStatus.REJECTED_HR, callerId,
+              "Demande refusée — " + notes.trim());
+        return toDto(saved, true);
+    }
+
+    private static void requireStatus(Mission mission, MissionStatus expected) {
+        if (mission.getStatus() != expected) {
+            throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
+                    "Action impossible au statut " + mission.getStatus());
+        }
     }
 
     /**
@@ -332,6 +407,7 @@ public class MissionService {
         stampFinance(mission, callerId, notes);
         Mission saved = missionRepo.save(mission);
         trace(saved, MissionStatus.PENDING_FINANCE, MissionStatus.APPROVED, callerId, trimToNull(notes));
+        notifyApproved(saved, callerId);
         return toDto(saved, true);
     }
 
@@ -518,7 +594,13 @@ public class MissionService {
         boolean desk = (hasAuthority(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
                         || hasAuthority(FACT_APPROVE_MISSION_COST))
                 && inScope(mission);
-        if (!planner && !desk) {
+        boolean involved = Objects.equals(mission.getCreatedBy(), callerId)
+                || Objects.equals(mission.getEmployeeUserId(), callerId)
+                || Objects.equals(mission.getResponsableUserId(), callerId);
+        boolean viewer = (hasAuthority(PermissionCatalog.RH_VIEW_ALL_MISSIONS) && inScope(mission))
+                || (involved && (hasAuthority(PermissionCatalog.RH_VIEW_MISSIONS)
+                                 || hasAuthority(PermissionCatalog.RH_CREATE_MISSION)));
+        if (!planner && !desk && !viewer) {
             throw new AppException(ErrorCode.FORBIDDEN,
                     "Cette mission n'est ni l'une des vôtres ni dans votre périmètre pays");
         }
@@ -552,7 +634,9 @@ public class MissionService {
     }
 
     private Mission requirePendingFinance(Long missionId) {
-        Mission mission = load(missionId);
+        // V154: by id too, only within the caller's country scope — the finance queue was
+        // scoped, its actions were not.
+        Mission mission = loadForDesk(missionId);
         if (mission.getStatus() != MissionStatus.PENDING_FINANCE) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Cette mission n'attend pas de décision finance (statut = " + mission.getStatus() + ")");
@@ -711,7 +795,7 @@ public class MissionService {
         Set<Long> userIds = new LinkedHashSet<>();
         for (Mission m : missions) {
             addIfPresent(userIds, m.getEmployeeUserId(), m.getCreatedBy(), m.getResponsableUserId(),
-                         m.getHrValidatedBy(), m.getFinanceDecidedBy());
+                         m.getHrValidatedBy(), m.getFinanceDecidedBy(), m.getRequestValidatedBy());
         }
         Map<Long, UserRow> users = userRows(userIds);
 
@@ -731,7 +815,7 @@ public class MissionService {
         Set<Long> userIds = new LinkedHashSet<>();
         addIfPresent(userIds, mission.getEmployeeUserId(), mission.getCreatedBy(),
                      mission.getResponsableUserId(), mission.getHrValidatedBy(),
-                     mission.getFinanceDecidedBy());
+                     mission.getFinanceDecidedBy(), mission.getRequestValidatedBy());
 
         List<MissionStatusHistory> history = withHistory
                 ? historyRepo.findByMissionIdOrderByCreatedAtAsc(mission.getId())
@@ -777,6 +861,9 @@ public class MissionService {
         dto.setAddress(m.getAddress());
 
         dto.setStatus(m.getStatus());
+        dto.setRequestValidatedBy(m.getRequestValidatedBy());
+        dto.setRequestValidatedByName(nameOf(users, m.getRequestValidatedBy()));
+        dto.setRequestValidatedAt(m.getRequestValidatedAt());
         dto.setHrValidatedBy(m.getHrValidatedBy());
         dto.setHrValidatedByName(nameOf(users, m.getHrValidatedBy()));
         dto.setHrValidatedAt(m.getHrValidatedAt());
@@ -865,6 +952,81 @@ public class MissionService {
         dto.setResolutionNotes(r.getResolutionNotes());
         dto.setCreatedAt(r.getCreatedAt());
         return dto;
+    }
+
+    // ── Notification ──────────────────────────────────────────────────────────
+
+    private static final java.time.format.DateTimeFormatter DATE_FR =
+            java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final java.time.format.DateTimeFormatter DATE_TIME_FR =
+            java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+
+    /**
+     * MISSION_APPROVED (V154) to the employee sent on the mission — in-app and e-mail, after
+     * the commit (a rolled-back approval announces nothing). Templates and recipients live in
+     * the notification routing admin; this only fills the variables.
+     */
+    private void notifyApproved(Mission m, Long actorId) {
+        MissionExpense e = expenseRepo.findByMissionId(m.getId()).orElse(null);
+        Set<Long> ids = new LinkedHashSet<>();
+        addIfPresent(ids, m.getEmployeeUserId(), m.getResponsableUserId(), actorId);
+        Map<Long, UserRow> users = userRows(ids);
+        Map<String, String> vars = new HashMap<>();
+        vars.put("employeeName", dash(nameOf(users, m.getEmployeeUserId())));
+        vars.put("title",        dash(m.getTitle()));
+        vars.put("startDate",    m.getStartDate().format(DATE_FR));
+        vars.put("endDate",      m.getEndDate().format(DATE_FR));
+        vars.put("destination",  destinationLabel(m));
+        vars.put("responsable",  dash(m.getResponsableUserId() != null
+                ? nameOf(users, m.getResponsableUserId()) : m.getResponsableName()));
+        vars.put("actorName",    dash(nameOf(users, actorId)));
+        String transport = e == null ? null : joinNonBlank(" — ", transportLabel(e.getTransportMode()), e.getTransportCarrier(),
+                e.getOutboundAt() == null ? null : "aller " + e.getOutboundAt().format(DATE_TIME_FR),
+                e.getReturnAt() == null ? null : "retour " + e.getReturnAt().format(DATE_TIME_FR));
+        vars.put("transport",    dash(transport));
+        vars.put("ticket",       dash(e == null ? null : e.getTicketReference()));
+        vars.put("hotel",        dash(e == null ? null : joinNonBlank(" — ", e.getHotelName(),
+                e.getNights() == null ? null : e.getNights() + " nuit(s)")));
+        vars.put("reservation",  dash(e == null ? null : e.getReservationNumber()));
+        vars.put("cashPickupDate",     dash(e == null || e.getCashPickupDate() == null ? null : e.getCashPickupDate().format(DATE_FR)));
+        vars.put("documentPickupDate", dash(e == null || e.getDocumentPickupDate() == null ? null : e.getDocumentPickupDate().format(DATE_FR)));
+        notificationRoutingService.dispatchAfterCommit(RoutingContext.builder()
+                .eventCode("MISSION_APPROVED")
+                .paysId(m.getPaysId())
+                .subjectUserId(m.getEmployeeUserId())
+                .actorUserId(actorId)
+                .entityType(NotificationEntityType.MISSION)
+                .entityId(m.getId())
+                .link("/self-service")
+                .templateVars(vars)
+                .build());
+    }
+
+    private static String destinationLabel(Mission m) {
+        String country = m.getScope() == MissionScope.INTERNATIONAL ? m.getCountryLabel() : null;
+        return dash(joinNonBlank(", ", m.getCity(), country));
+    }
+
+    private static String transportLabel(String code) {
+        if (code == null) return null;
+        return switch (code) {
+            case "AVION" -> "Avion";
+            case "TRAIN" -> "Train";
+            case "BUS" -> "Bus";
+            case "VOITURE" -> "Voiture";
+            case "BATEAU" -> "Bateau";
+            default -> "Autre";
+        };
+    }
+
+    private static String joinNonBlank(String sep, String... parts) {
+        String joined = Arrays.stream(parts).filter(StringUtils::hasText).map(String::trim)
+                .collect(Collectors.joining(sep));
+        return joined.isEmpty() ? null : joined;
+    }
+
+    private static String dash(String v) {
+        return StringUtils.hasText(v) ? v.trim() : "—";
     }
 
     // ── Users lookup ──────────────────────────────────────────────────────────

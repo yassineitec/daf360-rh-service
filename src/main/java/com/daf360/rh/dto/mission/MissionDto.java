@@ -48,6 +48,11 @@ public class MissionDto {
 
     private MissionStatus status;
 
+    /** Who accepted the request (« Demandes » tab) — V154. */
+    private Long           requestValidatedBy;
+    private String         requestValidatedByName;
+    private OffsetDateTime requestValidatedAt;
+
     private Long           hrValidatedBy;
     private String         hrValidatedByName;
     private OffsetDateTime hrValidatedAt;
