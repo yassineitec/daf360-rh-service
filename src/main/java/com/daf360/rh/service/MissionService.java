@@ -158,8 +158,9 @@ public class MissionService {
     /**
      * Modifier (RH_EDIT_MISSION) : tout en attente de validation ; une mission validée garde
      * son collaborateur et ses dates (passer par « Reporter »). Le collaborateur ne change plus
-     * dès que des frais sont saisis. Sur une mission en attente, changer les dates renvoie en
-     * brouillon des frais soumis ou validés par la finance. Chaque champ modifié est tracé.
+     * dès que des frais sont saisis. Sur une mission en attente, changer les dates retire de la
+     * file finance des frais soumis (retour en brouillon) ; des frais validés restent tels quels.
+     * Chaque champ modifié est tracé.
      */
     public MissionDto update(Long id, CreateMissionRequest req, Long callerId) {
         Mission m = loadForUpdate(missionRepo, id);
@@ -196,7 +197,7 @@ public class MissionService {
         m.setDestinationPaysId(req.getDestinationPaysId());
         m.setCountryLabel(trimToNull(req.getCountryLabel()));
         m.setCity(req.getCity().trim());
-        if (datesChanged) pullBackExpenses(m, callerId, "Dates modifiées : frais à resoumettre", true);
+        if (datesChanged) pullBackExpenses(m, callerId, "Dates modifiées : frais retirés de la validation financière");
         Mission saved = missionRepo.save(m);
         tracker.record(before, saved, callerId);
         return mapper.toDto(saved, true);
@@ -259,7 +260,7 @@ public class MissionService {
         m.setEndDate(req.getEndDate());
         m.setStatus(MissionStatus.PENDING_VALIDATION);
         stampDecision(m, callerId, req.getReason().trim());
-        pullBackExpenses(m, callerId, "Frais retirés de la validation financière : mission reportée", false);
+        pullBackExpenses(m, callerId, "Frais retirés de la validation financière : mission reportée");
         Mission saved = missionRepo.save(m);
         tracker.record(before, saved, callerId);
         history.mission(saved, from, MissionStatus.PENDING_VALIDATION, callerId,
@@ -308,17 +309,13 @@ public class MissionService {
     // ── Internals ─────────────────────────────────────────────────────────────
 
     /**
-     * Sends expenses back to DRAFT after a change of dates: always from PENDING_FINANCE; from
-     * FINANCE_VALIDATED only when {@code includingValidated} (an edit — a postponement keeps
-     * finance-validated expenses as they are, per the design).
+     * New dates take submitted expenses out of the finance queue (back to DRAFT, RG01/RG03), for
+     * a postponement and for an edit alike. Finance-validated expenses stay as they are (design).
      */
-    private void pullBackExpenses(Mission m, Long callerId, String note, boolean includingValidated) {
-        MissionExpenseStatus from = m.getExpenseStatus();
-        boolean pull = from == MissionExpenseStatus.PENDING_FINANCE
-                || (includingValidated && from == MissionExpenseStatus.FINANCE_VALIDATED);
-        if (!pull) return;
+    private void pullBackExpenses(Mission m, Long callerId, String note) {
+        if (m.getExpenseStatus() != MissionExpenseStatus.PENDING_FINANCE) return;
         m.setExpenseStatus(MissionExpenseStatus.DRAFT);
-        history.expenses(m, from, MissionExpenseStatus.DRAFT, callerId, note);
+        history.expenses(m, MissionExpenseStatus.PENDING_FINANCE, MissionExpenseStatus.DRAFT, callerId, note);
     }
 
     private List<Mission> visible(MissionFilter f, Long callerId) {

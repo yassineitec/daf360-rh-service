@@ -595,19 +595,24 @@ class MissionServiceV3Test {
     }
 
     @Test
-    void edit_pendingDates_sendSubmittedOrValidatedExpensesBackToDraft() {
+    void edit_pendingDates_pullBackOnlyExpensesPendingFinance_likePostpone() {
         as("RH_VIEW_ALL_MISSIONS", "RH_EDIT_MISSION");
-        for (MissionExpenseStatus status : List.of(MissionExpenseStatus.FINANCE_VALIDATED, MissionExpenseStatus.PENDING_FINANCE)) {
-            Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
-            m.setExpenseStatus(status);
-            service.update(5L, request(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 23), "Sfax"), DESK);
-            assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
-        }
+        Mission pending = mission(MissionStatus.PENDING_VALIDATION, TN);
+        pending.setExpenseStatus(MissionExpenseStatus.PENDING_FINANCE);
+        service.update(5L, request(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 23), "Sfax"), DESK);
+        assertThat(pending.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
+
+        Mission validated = mission(MissionStatus.PENDING_VALIDATION, TN);
+        validated.setExpenseStatus(MissionExpenseStatus.FINANCE_VALIDATED);
+        service.update(5L, request(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 23), "Sfax"), DESK);
+        assertThat(validated.getExpenseStatus()).isEqualTo(MissionExpenseStatus.FINANCE_VALIDATED);
+
         assertThat(savedHistory()).filteredOn(h -> "EXPENSES".equals(h.getKind()))
-                .hasSize(2)
-                .allSatisfy(h -> {
+                .singleElement()
+                .satisfies(h -> {
+                    assertThat(h.getFromStatus()).isEqualTo("PENDING_FINANCE");
                     assertThat(h.getToStatus()).isEqualTo("DRAFT");
-                    assertThat(h.getNotes()).isEqualTo("Dates modifiées : frais à resoumettre");
+                    assertThat(h.getNotes()).isEqualTo("Dates modifiées : frais retirés de la validation financière");
                 });
     }
 
