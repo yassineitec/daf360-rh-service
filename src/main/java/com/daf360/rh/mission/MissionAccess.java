@@ -36,6 +36,12 @@ public class MissionAccess {
 
     public boolean seesAllOfScope() { return has(PermissionCatalog.RH_VIEW_ALL_MISSIONS); }
 
+    /** Any of the three codes that give a consultation perimeter (§2.2, axe 1). */
+    public boolean hasAnyViewCode() {
+        return has(PermissionCatalog.RH_VIEW_ALL_MISSIONS) || has(PermissionCatalog.RH_VIEW_MISSIONS)
+                || has(PermissionCatalog.RH_CREATE_MISSION);
+    }
+
     /** La mission est dans un pays du rôle (un périmètre non filtré couvre tous les pays). */
     public boolean inCountryScope(Mission m) {
         var scope = tenantService.getPaysScope();
@@ -64,6 +70,12 @@ public class MissionAccess {
 
     /** Action RH (axe 2) dans le périmètre (axe 1). */
     public void require(Mission m, Long callerId, String code) {
+        if (!hasAnyViewCode()) {
+            // Not a 404: the role is mis-configured (an action without any way to see missions).
+            throw new AppException(ErrorCode.FORBIDDEN, has(code)
+                    ? "Votre rôle doit aussi avoir un droit de consultation des missions"
+                    : "Action non autorisée pour votre rôle");
+        }
         if (!canSee(m, callerId)) throw notFound(m);
         if (!has(code)) throw new AppException(ErrorCode.FORBIDDEN, "Action non autorisée pour votre rôle");
     }

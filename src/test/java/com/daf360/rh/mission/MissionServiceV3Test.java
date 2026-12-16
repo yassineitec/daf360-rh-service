@@ -51,11 +51,13 @@ class MissionServiceV3Test {
     JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
     NotificationRoutingService notificationRoutingService = mock(NotificationRoutingService.class);
     MissionMapper mapper = mock(MissionMapper.class);
+    MissionLookups lookups = mock(MissionLookups.class);
+    com.daf360.rh.repository.MissionExpenseLineRepository lineRepo = mock(com.daf360.rh.repository.MissionExpenseLineRepository.class);
 
     MissionHistoryWriter history = new MissionHistoryWriter(historyRepo);
     MissionAccess access = new MissionAccess(tenantService);
     MissionChangeTracker tracker = new MissionChangeTracker(changeRepo);
-    MissionService service = new MissionService(missionRepo, history, access, tracker, mapper,
+    MissionService service = new MissionService(missionRepo, lineRepo, history, access, tracker, mapper, lookups,
             tenantService, jdbcTemplate, notificationRoutingService);
 
     @BeforeEach
@@ -75,6 +77,9 @@ class MissionServiceV3Test {
         when(jdbcTemplate.query(contains("SELECT pays_id FROM Users"), any(RowMapper.class), anyLong()))
                 .thenReturn(List.of(TN));
         when(mapper.toDto(any(), anyBoolean())).thenAnswer(i -> dtoOf(i.getArgument(0)));
+        when(mapper.toEmployeeDtos(anyList())).thenAnswer(i -> ((List<Mission>) i.getArgument(0)).stream()
+                .map(MissionServiceV3Test::dtoOf).map(MissionMapper::toEmployeeView).toList());
+        when(mapper.toEmployeeDto(any())).thenAnswer(i -> MissionMapper.toEmployeeView(dtoOf(i.getArgument(0))));
         when(mapper.toDtos(anyList())).thenAnswer(i -> ((List<Mission>) i.getArgument(0)).stream().map(MissionServiceV3Test::dtoOf).toList());
     }
 
@@ -124,6 +129,7 @@ class MissionServiceV3Test {
                 .title("Audit chantier").city("Sfax").scope(MissionScope.NATIONAL)
                 .startDate(LocalDate.of(2026, 12, 20)).endDate(LocalDate.of(2026, 12, 22)).status(status).build();
         when(missionRepo.findById(5L)).thenReturn(Optional.of(m));
+        when(missionRepo.findByIdForUpdate(5L)).thenReturn(Optional.of(m));
         return m;
     }
 
@@ -471,6 +477,9 @@ class MissionServiceV3Test {
         assertThat(mine).hasSize(1);
         assertNoExpenseData(mine.get(0));
         assertNoExpenseData(service.getForEmployee(5L, EMPLOYEE));
+        // the employee path never asks for the full (expense-carrying) mapping
+        verify(mapper, never()).toDtos(anyList());
+        verify(mapper, never()).toDto(any(), anyBoolean());
     }
 
     @Test
@@ -537,5 +546,100 @@ class MissionServiceV3Test {
         assertThatThrownBy(() -> service.postpone(5L, postpone(LocalDate.of(2027, 1, 10), LocalDate.of(2027, 1, 12), tooLong), DESK))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_REASON_TOO_LONG));
         service.refuse(5L, "x".repeat(900), DESK);
+    }
+
+    // -- Code-quality review (2026-12-16) --
+
+    @Test
+    void writes_loadTheMissionLocked() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_VALIDATE_MISSION");
+        mission(MissionStatus.PENDING_VALIDATION, TN);
+        service.validate(5L, DESK);
+        verify(missionRepo).findByIdForUpdate(5L);
+        verify(missionRepo, never()).findById(anyLong());
+    }
+
+    @Test
+    void edit_employeeChange_rejectedOnceExpensesExist() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_EDIT_MISSION");
+        Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
+        m.setExpenseStatus(MissionExpenseStatus.DRAFT);
+        CreateMissionRequest other = request(LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 22), "Sfax");
+        other.setEmployeeUserId(OTHER);
+        assertThatThrownBy(() -> service.update(5L, other, DESK))
+                .satisfies(e -> {
+                    assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_TRANSITION);
+                    assertThat(e.getMessage()).contains("Des frais sont saisis");
+                });
+
+        m.setExpenseStatus(null);
+        when(lineRepo.existsByMissionId(5L)).thenReturn(true);
+        assertThatThrownBy(() -> service.update(5L, other, DESK))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_TRANSITION));
+        assertThat(m.getEmployeeUserId()).isEqualTo(EMPLOYEE);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void edit_employeeChange_reDerivesThePays() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_EDIT_MISSION");
+        Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
+        when(jdbcTemplate.query(contains("SELECT pays_id FROM Users"), any(RowMapper.class), eq(OTHER))).thenReturn(List.of(EG));
+        CreateMissionRequest other = request(LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 22), "Sfax");
+        other.setEmployeeUserId(OTHER);
+
+        service.update(5L, other, DESK);
+
+        assertThat(m.getEmployeeUserId()).isEqualTo(OTHER);
+        assertThat(m.getPaysId()).isEqualTo(EG);
+    }
+
+    @Test
+    void edit_pendingDates_sendSubmittedOrValidatedExpensesBackToDraft() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_EDIT_MISSION");
+        for (MissionExpenseStatus status : List.of(MissionExpenseStatus.FINANCE_VALIDATED, MissionExpenseStatus.PENDING_FINANCE)) {
+            Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
+            m.setExpenseStatus(status);
+            service.update(5L, request(LocalDate.of(2026, 12, 21), LocalDate.of(2026, 12, 23), "Sfax"), DESK);
+            assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
+        }
+        assertThat(savedHistory()).filteredOn(h -> "EXPENSES".equals(h.getKind()))
+                .hasSize(2)
+                .allSatisfy(h -> {
+                    assertThat(h.getToStatus()).isEqualTo("DRAFT");
+                    assertThat(h.getNotes()).isEqualTo("Dates modifiées : frais à resoumettre");
+                });
+    }
+
+    @Test
+    void edit_pendingWithoutDateChange_keepsFinanceValidatedExpenses() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_EDIT_MISSION");
+        Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
+        m.setExpenseStatus(MissionExpenseStatus.FINANCE_VALIDATED);
+        service.update(5L, request(LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 22), "Sousse"), DESK);
+        assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.FINANCE_VALIDATED);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void create_employeeWithoutPays_isRejected() {
+        as("RH_CREATE_MISSION");
+        when(jdbcTemplate.query(contains("SELECT pays_id FROM Users"), any(RowMapper.class), eq(EMPLOYEE))).thenReturn(List.of());
+        assertThatThrownBy(() -> service.create(request(LocalDate.of(2026, 12, 20), LocalDate.of(2026, 12, 22), "Sfax"), PLANNER))
+                .satisfies(e -> {
+                    assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_EMPLOYEE_NO_PAYS);
+                    assertThat(codeOf(e).getStatus().value()).isEqualTo(400);
+                });
+        verify(missionRepo, never()).save(any());
+    }
+
+    @Test
+    void calendars_rejectAnInvertedWindow() {
+        as("RH_VIEW_ALL_MISSIONS");
+        assertThatThrownBy(() -> service.calendar(new MissionFilter(null, null, null,
+                LocalDate.of(2027, 2, 1), LocalDate.of(2027, 1, 1), null), DESK))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_PERIOD));
+        assertThatThrownBy(() -> service.myCalendar(EMPLOYEE, LocalDate.of(2027, 2, 1), LocalDate.of(2027, 1, 1)))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_PERIOD));
     }
 }

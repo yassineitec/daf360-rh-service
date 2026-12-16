@@ -77,6 +77,8 @@ public enum ErrorCode {
     MISSION_FOUR_EYES               (HttpStatus.FORBIDDEN,                "Validation par une autre personne requise"),
     MISSION_ATTACHMENT_NOT_FOUND    (HttpStatus.NOT_FOUND,                "Justificatif introuvable"),
     MISSION_REASON_TOO_LONG         (HttpStatus.BAD_REQUEST,              "Motif trop long (900 caractères maximum)"),
+    MISSION_EXPENSE_LINE_UNKNOWN    (HttpStatus.UNPROCESSABLE_CONTENT,     "Ligne de frais inconnue pour cette mission"),
+    MISSION_EMPLOYEE_NO_PAYS        (HttpStatus.BAD_REQUEST,              "Le collaborateur n'a pas de pays de rattachement"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");
 

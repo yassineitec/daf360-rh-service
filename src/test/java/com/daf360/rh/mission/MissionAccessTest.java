@@ -67,4 +67,12 @@ class MissionAccessTest {
         assertThatThrownBy(() -> access.requireDesk(m(OTHER, TN), "FACT_APPROVE_MISSION_COST"))
                 .isInstanceOf(AppException.class).extracting("errorCode").isEqualTo(ErrorCode.FORBIDDEN);
     }
+
+    @Test void actionCode_withoutAnyViewCode_isAClear403_notA404() {
+        as("RH_VALIDATE_MISSION");
+        assertThatThrownBy(() -> access.require(m(OTHER, TN), ME, "RH_VALIDATE_MISSION"))
+                .isInstanceOf(AppException.class)
+                .hasMessageContaining("droit de consultation des missions")
+                .extracting("errorCode").isEqualTo(ErrorCode.FORBIDDEN);
+    }
 }

@@ -12,10 +12,12 @@ import com.daf360.rh.history.HistorySupport;
 import com.daf360.rh.mission.MissionAccess;
 import com.daf360.rh.mission.MissionChangeTracker;
 import com.daf360.rh.mission.MissionHistoryWriter;
+import com.daf360.rh.mission.MissionLookups;
 import com.daf360.rh.mission.MissionMapper;
 import com.daf360.rh.notification.NotificationEntityType;
 import com.daf360.rh.notification.NotificationRoutingService;
 import com.daf360.rh.notification.RoutingContext;
+import com.daf360.rh.repository.MissionExpenseLineRepository;
 import com.daf360.rh.repository.MissionRepository;
 import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +33,8 @@ import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 
+import static com.daf360.rh.mission.MissionRules.*;
+
 /**
  * Cycle de vie d'une mission (spécification v3, §3–§4, §7, RG01–RG13) : création, décision RH
  * (valider / refuser / reporter), modification tracée, clôture automatique, lecture
@@ -40,6 +44,7 @@ import java.util.*;
  * ligne : le périmètre + le droit d'action ({@link MissionAccess}), et « pour qui peut-on
  * planifier » ({@link #assertInScope} : un collaborateur actif d'un pays du rôle).
  * Pas de contrôle à quatre yeux sur la décision RH (décision 2026-12-16) : le créateur peut valider.
+ * Chaque écriture charge la mission verrouillée ({@code findByIdForUpdate}).
  */
 @Slf4j
 @Service
@@ -49,14 +54,16 @@ public class MissionService {
 
     private static final DateTimeFormatter DATE_FR = DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
-    private final MissionRepository          missionRepo;
-    private final MissionHistoryWriter       history;
-    private final MissionAccess              access;
-    private final MissionChangeTracker       tracker;
-    private final MissionMapper              mapper;
-    private final TenantService              tenantService;
-    private final JdbcTemplate               jdbcTemplate;
-    private final NotificationRoutingService notificationRoutingService;
+    private final MissionRepository            missionRepo;
+    private final MissionExpenseLineRepository lineRepo;
+    private final MissionHistoryWriter         history;
+    private final MissionAccess                access;
+    private final MissionChangeTracker         tracker;
+    private final MissionMapper                mapper;
+    private final MissionLookups               lookups;
+    private final TenantService                tenantService;
+    private final JdbcTemplate                 jdbcTemplate;
+    private final NotificationRoutingService   notificationRoutingService;
 
     // ── Création ──────────────────────────────────────────────────────────────
 
@@ -93,9 +100,10 @@ public class MissionService {
         assertPeriod(req.getStartDate(), req.getEndDate());
         assertDestination(req.getScope(), req.getDestinationPaysId(), req.getCountryLabel());
         assertNoOverlap(req.getEmployeeUserId(), req.getStartDate(), req.getEndDate(), null);
+        Long paysId = requirePaysOf(req.getEmployeeUserId());
 
         Mission m = Mission.builder()
-                .paysId(paysIdOf(req.getEmployeeUserId()))
+                .paysId(paysId)
                 .employeeUserId(req.getEmployeeUserId())
                 .createdBy(callerId)
                 .title(req.getTitle().trim())
@@ -128,6 +136,7 @@ public class MissionService {
     /** Calendrier RH : mêmes règles que {@link #list}, missions qui chevauchent [from, to]. */
     @Transactional(readOnly = true)
     public List<MissionCalendarEventDto> calendar(MissionFilter f, Long callerId) {
+        if (f != null) assertWindow(f.from(), f.to());
         List<Mission> rows = new ArrayList<>(visible(f, callerId));
         rows.sort(Comparator.comparing(Mission::getStartDate));
         return mapper.toEvents(rows);
@@ -139,7 +148,7 @@ public class MissionService {
      */
     @Transactional(readOnly = true)
     public MissionDto getById(Long id, Long callerId) {
-        Mission m = load(id);
+        Mission m = load(missionRepo, id);
         if (!access.canSee(m, callerId) && !access.canReadAsDesk(m)) throw MissionAccess.notFound(m);
         return mapper.toDto(m, true);
     }
@@ -147,34 +156,38 @@ public class MissionService {
     // ── Modification et décisions RH ─────────────────────────────────────────
 
     /**
-    * Modifier (RH_EDIT_MISSION) : tout en attente de validation ; une mission validée garde
-    * son collaborateur et ses dates (passer par « Reporter »). Chaque champ modifié est tracé.
-    */
+     * Modifier (RH_EDIT_MISSION) : tout en attente de validation ; une mission validée garde
+     * son collaborateur et ses dates (passer par « Reporter »). Le collaborateur ne change plus
+     * dès que des frais sont saisis. Sur une mission en attente, changer les dates renvoie en
+     * brouillon des frais soumis ou validés par la finance. Chaque champ modifié est tracé.
+     */
     public MissionDto update(Long id, CreateMissionRequest req, Long callerId) {
-        Mission m = load(id);
+        Mission m = loadForUpdate(missionRepo, id);
         access.require(m, callerId, PermissionCatalog.RH_EDIT_MISSION);
         if (m.getStatus() != MissionStatus.PENDING_VALIDATION && m.getStatus() != MissionStatus.VALIDATED) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Mission non modifiable au statut " + m.getStatus());
         }
-        if (m.getStatus() == MissionStatus.VALIDATED
-                && (!Objects.equals(m.getStartDate(), req.getStartDate())
-                    || !Objects.equals(m.getEndDate(), req.getEndDate())
-                    || !Objects.equals(m.getEmployeeUserId(), req.getEmployeeUserId()))) {
+        boolean employeeChanged = !Objects.equals(m.getEmployeeUserId(), req.getEmployeeUserId());
+        boolean datesChanged = !Objects.equals(m.getStartDate(), req.getStartDate())
+                || !Objects.equals(m.getEndDate(), req.getEndDate());
+        if (m.getStatus() == MissionStatus.VALIDATED && (datesChanged || employeeChanged)) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Mission validée : utilisez « Reporter » pour changer les dates ; le collaborateur ne change plus");
         }
-        boolean employeeChanged = !Objects.equals(m.getEmployeeUserId(), req.getEmployeeUserId());
+        if (employeeChanged && (m.getExpenseStatus() != null || lineRepo.existsByMissionId(m.getId()))) {
+            throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
+                    "Des frais sont saisis : le collaborateur ne peut plus changer");
+        }
         if (employeeChanged) assertInScope(callerId, req.getEmployeeUserId());
         assertPeriod(req.getStartDate(), req.getEndDate());
         assertDestination(req.getScope(), req.getDestinationPaysId(), req.getCountryLabel());
         assertNoOverlap(req.getEmployeeUserId(), req.getStartDate(), req.getEndDate(), m.getId());
+        Long newPaysId = employeeChanged ? requirePaysOf(req.getEmployeeUserId()) : m.getPaysId();
 
         MissionChangeTracker.Snapshot before = tracker.snapshot(m);
-        if (employeeChanged) {
-            m.setEmployeeUserId(req.getEmployeeUserId());
-            m.setPaysId(paysIdOf(req.getEmployeeUserId()));
-        }
+        m.setEmployeeUserId(req.getEmployeeUserId());
+        m.setPaysId(newPaysId);
         m.setTitle(req.getTitle().trim());
         m.setDetails(trimToNull(req.getDetails()));
         m.setStartDate(req.getStartDate());
@@ -183,7 +196,7 @@ public class MissionService {
         m.setDestinationPaysId(req.getDestinationPaysId());
         m.setCountryLabel(trimToNull(req.getCountryLabel()));
         m.setCity(req.getCity().trim());
-        m.setUpdatedAt(OffsetDateTime.now());
+        if (datesChanged) pullBackExpenses(m, callerId, "Dates modifiées : frais à resoumettre", true);
         Mission saved = missionRepo.save(m);
         tracker.record(before, saved, callerId);
         return mapper.toDto(saved, true);
@@ -191,7 +204,7 @@ public class MissionService {
 
     /** Valider (RH_VALIDATE_MISSION) : PENDING_VALIDATION → VALIDATED, le collaborateur est notifié (RG06, RG09). */
     public MissionDto validate(Long id, Long callerId) {
-        Mission m = load(id);
+        Mission m = loadForUpdate(missionRepo, id);
         access.require(m, callerId, PermissionCatalog.RH_VALIDATE_MISSION);
         requireStatus(m, MissionStatus.PENDING_VALIDATION);
         m.setStatus(MissionStatus.VALIDATED);
@@ -208,12 +221,11 @@ public class MissionService {
      * en brouillon restent en base, verrouillés (une mission refusée n'accepte plus de frais).
      */
     public MissionDto refuse(Long id, String reason, Long callerId) {
-        Mission m = load(id);
+        Mission m = loadForUpdate(missionRepo, id);
         access.require(m, callerId, PermissionCatalog.RH_REFUSE_MISSION);
         requireStatus(m, MissionStatus.PENDING_VALIDATION);
         assertReason(reason, "Motif de refus obligatoire");
         if (m.getExpenseStatus() == MissionExpenseStatus.FINANCE_VALIDATED) {
-            // RG01: a refused mission carries no expenses, and finance already accepted these.
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
                     "Frais déjà validés par la finance : revalidez la mission ou modifiez d'abord les frais");
         }
@@ -227,11 +239,12 @@ public class MissionService {
 
     /**
      * Reporter (RH_POSTPONE_MISSION) : nouvelles dates + motif, la mission repasse en attente de
-     * validation. Des frais en attente de validation financière sortent de la file finance
-     * (retour en brouillon) ; des frais validés financièrement restent tels quels.
+     * validation. Le report est la dernière décision RH (décidée par / le / motif). Des frais en
+     * attente de validation financière sortent de la file finance (retour en brouillon) ; des
+     * frais validés financièrement restent tels quels.
      */
     public MissionDto postpone(Long id, PostponeMissionRequest req, Long callerId) {
-        Mission m = load(id);
+        Mission m = loadForUpdate(missionRepo, id);
         access.require(m, callerId, PermissionCatalog.RH_POSTPONE_MISSION);
         if (m.getStatus() != MissionStatus.PENDING_VALIDATION && m.getStatus() != MissionStatus.VALIDATED) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION, "Report impossible au statut " + m.getStatus());
@@ -245,14 +258,8 @@ public class MissionService {
         m.setStartDate(req.getStartDate());
         m.setEndDate(req.getEndDate());
         m.setStatus(MissionStatus.PENDING_VALIDATION);
-        // The postponement is the latest RH decision: « décidée par » must not show a stale validation.
         stampDecision(m, callerId, req.getReason().trim());
-        m.setUpdatedAt(OffsetDateTime.now());
-        if (m.getExpenseStatus() == MissionExpenseStatus.PENDING_FINANCE) {
-            m.setExpenseStatus(MissionExpenseStatus.DRAFT);
-            history.expenses(m, MissionExpenseStatus.PENDING_FINANCE, MissionExpenseStatus.DRAFT, callerId,
-                    "Frais retirés de la validation financière : mission reportée");
-        }
+        pullBackExpenses(m, callerId, "Frais retirés de la validation financière : mission reportée", false);
         Mission saved = missionRepo.save(m);
         tracker.record(before, saved, callerId);
         history.mission(saved, from, MissionStatus.PENDING_VALIDATION, callerId,
@@ -262,25 +269,25 @@ public class MissionService {
 
     // ── Collaborateur (Self-Service, lecture seule) ─────────────────────────────
 
+    /** The employee's VALIDATED / COMPLETED missions, without any expense data (§7). */
     @Transactional(readOnly = true)
     public List<MissionDto> listMine(Long callerId) {
-        return mapper.toDtos(missionRepo.findVisibleToEmployee(callerId)).stream()
-                .map(MissionMapper::toEmployeeView).toList();
+        return mapper.toEmployeeDtos(missionRepo.findVisibleToEmployee(callerId));
     }
 
     /** The employee's own mission, only once validated or completed (§7); anything else is 404. */
     @Transactional(readOnly = true)
     public MissionDto getForEmployee(Long id, Long callerId) {
-        Mission m = load(id);
+        Mission m = load(missionRepo, id);
         if (!Objects.equals(m.getEmployeeUserId(), callerId) || m.getStatus() == null || !m.getStatus().acceptsExpenses()) {
             throw MissionAccess.notFound(m);
         }
-        // Self-service is read-only and shows the mission, not the money (§7).
-        return MissionMapper.toEmployeeView(mapper.toDto(m, false));
+        return mapper.toEmployeeDto(m);
     }
 
     @Transactional(readOnly = true)
     public List<MissionCalendarEventDto> myCalendar(Long callerId, LocalDate from, LocalDate to) {
+        assertWindow(from, to);
         return mapper.toEvents(missionRepo.findEmployeeCalendar(callerId, from, to));
     }
 
@@ -299,6 +306,20 @@ public class MissionService {
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
+
+    /**
+     * Sends expenses back to DRAFT after a change of dates: always from PENDING_FINANCE; from
+     * FINANCE_VALIDATED only when {@code includingValidated} (an edit — a postponement keeps
+     * finance-validated expenses as they are, per the design).
+     */
+    private void pullBackExpenses(Mission m, Long callerId, String note, boolean includingValidated) {
+        MissionExpenseStatus from = m.getExpenseStatus();
+        boolean pull = from == MissionExpenseStatus.PENDING_FINANCE
+                || (includingValidated && from == MissionExpenseStatus.FINANCE_VALIDATED);
+        if (!pull) return;
+        m.setExpenseStatus(MissionExpenseStatus.DRAFT);
+        history.expenses(m, from, MissionExpenseStatus.DRAFT, callerId, note);
+    }
 
     private List<Mission> visible(MissionFilter f, Long callerId) {
         List<Mission> base;
@@ -320,11 +341,6 @@ public class MissionService {
         if (f.from() != null && m.getEndDate() != null && m.getEndDate().isBefore(f.from())) return false;
         if (f.to() != null && m.getStartDate() != null && m.getStartDate().isAfter(f.to())) return false;
         return true;
-    }
-
-    private Mission load(Long id) {
-        return missionRepo.findById(id)
-                .orElseThrow(() -> new AppException(ErrorCode.MISSION_NOT_FOUND, "Mission introuvable : id=" + id));
     }
 
     private static void requireStatus(Mission m, MissionStatus expected) {
@@ -357,6 +373,12 @@ public class MissionService {
         }
     }
 
+    private static void assertWindow(LocalDate from, LocalDate to) {
+        if (from != null && to != null && from.isAfter(to)) {
+            throw new AppException(ErrorCode.MISSION_INVALID_PERIOD, "Période invalide : « du » est après « au »");
+        }
+    }
+
     /** An international mission has to say WHERE — the city alone is not enough. */
     private static void assertDestination(MissionScope scope, Long destinationPaysId, String countryLabel) {
         if (scope == MissionScope.INTERNATIONAL && destinationPaysId == null && !StringUtils.hasText(countryLabel)) {
@@ -377,24 +399,16 @@ public class MissionService {
         }
     }
 
-    /** Max reason length: the history note (« Mission reportée — » + reason) must fit NVARCHAR(1000). */
-    public static final int MAX_REASON = 900;
-
-    private static void assertReason(String notes, String message) {
-        if (!StringUtils.hasText(notes)) throw new AppException(ErrorCode.MISSION_REASON_REQUIRED, message);
-        if (notes.trim().length() > MAX_REASON) {
-            throw new AppException(ErrorCode.MISSION_REASON_TOO_LONG, "Motif trop long (" + MAX_REASON + " caractères maximum)");
-        }
-    }
-
-    private Long paysIdOf(Long userId) {
+    /** The mission's country is the employee's; without one, the mission would belong to no perimeter. */
+    private Long requirePaysOf(Long userId) {
         List<Long> found = jdbcTemplate.query("SELECT pays_id FROM Users WHERE id = ?",
                 (rs, rn) -> rs.getObject("pays_id", Long.class), userId);
-        return found == null || found.isEmpty() ? null : found.get(0);
-    }
-
-    private static String trimToNull(String value) {
-        return StringUtils.hasText(value) ? value.trim() : null;
+        Long paysId = found == null || found.isEmpty() ? null : found.get(0);
+        if (paysId == null) {
+            throw new AppException(ErrorCode.MISSION_EMPLOYEE_NO_PAYS,
+                    "Le collaborateur n'a pas de pays de rattachement : complétez sa fiche avant de lui créer une mission");
+        }
+        return paysId;
     }
 
     // ── Notification ──────────────────────────────────────────────────────────
@@ -408,14 +422,14 @@ public class MissionService {
         Set<Long> ids = new LinkedHashSet<>();
         if (m.getEmployeeUserId() != null) ids.add(m.getEmployeeUserId());
         if (actorId != null) ids.add(actorId);
-        Map<Long, MissionMapper.UserRow> users = mapper.userRows(ids);
+        Map<Long, MissionLookups.UserRow> users = lookups.users(ids);
         Map<Long, String> pays = m.getDestinationPaysId() == null ? Map.of()
-                : mapper.paysNames(List.of(m.getDestinationPaysId()));
+                : lookups.paysNames(List.of(m.getDestinationPaysId()));
         if (users == null) users = Map.of();
         if (pays == null) pays = Map.of();
 
         Map<String, String> vars = new HashMap<>();
-        vars.put("employeeName", dash(MissionMapper.nameOf(users, m.getEmployeeUserId())));
+        vars.put("employeeName", dash(MissionLookups.nameOf(users, m.getEmployeeUserId())));
         vars.put("title",        dash(m.getTitle()));
         vars.put("type",         m.getScope() == MissionScope.INTERNATIONAL ? "Internationale" : "Nationale");
         vars.put("destination",  dash(MissionMapper.destinationLabel(m, pays)));
@@ -423,7 +437,7 @@ public class MissionService {
         vars.put("endDate",      m.getEndDate().format(DATE_FR));
         vars.put("duration",     String.valueOf(ChronoUnit.DAYS.between(m.getStartDate(), m.getEndDate()) + 1));
         vars.put("details",      dash(m.getDetails()));
-        vars.put("actorName",    dash(MissionMapper.nameOf(users, actorId)));
+        vars.put("actorName",    dash(MissionLookups.nameOf(users, actorId)));
         notificationRoutingService.dispatchAfterCommit(RoutingContext.builder()
                 .eventCode("MISSION_APPROVED")
                 .paysId(m.getPaysId())

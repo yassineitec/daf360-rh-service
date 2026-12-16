@@ -3,15 +3,26 @@ package com.daf360.rh.repository;
 import com.daf360.rh.domain.Mission;
 import com.daf360.rh.domain.enums.MissionExpenseStatus;
 import com.daf360.rh.domain.enums.MissionStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDate;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 public interface MissionRepository extends JpaRepository<Mission, Long> {
+
+    /**
+     * Every write path loads the mission through this: the row stays locked until the end of the
+     * transaction, so two concurrent decisions (validate vs refuse, submit vs edit…) are serialised.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT m FROM Mission m WHERE m.id = :id")
+    Optional<Mission> findByIdForUpdate(@Param("id") Long id);
 
     /** Missions personnelles (§2.2) : celles que l'appelant a créées, tous statuts. */
     List<Mission> findByCreatedByOrderByStartDateDesc(Long createdBy);

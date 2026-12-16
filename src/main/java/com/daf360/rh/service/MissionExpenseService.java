@@ -26,6 +26,8 @@ import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static com.daf360.rh.mission.MissionRules.*;
+
 /**
  * Frais des missions (spécification §5–§6) : lignes de dépense, justificatifs, soumission, puis
  * décision finance. Statut des frais séparé du statut de la mission ({@code expense_status}).
@@ -34,7 +36,7 @@ import java.util.stream.Collectors;
  * verrouillés pendant PENDING_FINANCE ; toute modification après FINANCE_VALIDATED les remet en
  * DRAFT (décision 2026-12-16) ; la finance ne voit que les frais soumis (RG03) ; quatre yeux
  * côté finance — qui a soumis ne valide ni ne refuse ; le refus renvoie en brouillon avec son
- * motif (RG12).
+ * motif (RG12). Chaque écriture charge la mission verrouillée ({@code findByIdForUpdate}).
  */
 @Service
 @Transactional
@@ -70,13 +72,17 @@ public class MissionExpenseService {
         Mission m = editable(missionId);
         Map<Long, MissionExpenseLine> existing = lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(missionId)
                 .stream().collect(Collectors.toMap(MissionExpenseLine::getId, l -> l, (a, b) -> a, LinkedHashMap::new));
+        List<SaveMissionExpensesRequest.Line> input = req.getLines() == null ? List.of() : req.getLines();
+        if (input.isEmpty() && existing.isEmpty() && m.getExpenseStatus() == null) {
+            // Nothing entered and nothing to remove: the expenses stay « Non saisis ».
+            return mapper.toDto(m, true);
+        }
         Set<Long> kept = new HashSet<>();
         List<MissionExpenseLine> toSave = new ArrayList<>();
-        List<SaveMissionExpensesRequest.Line> input = req.getLines() == null ? List.of() : req.getLines();
         for (var in : input) {
             MissionExpenseLine line = in.id() == null ? null : existing.get(in.id());
             if (in.id() != null && line == null) {
-                throw new AppException(ErrorCode.MISSION_NOT_FOUND, "Ligne de frais inconnue : " + in.id());
+                throw new AppException(ErrorCode.MISSION_EXPENSE_LINE_UNKNOWN, "Ligne de frais inconnue pour cette mission : " + in.id());
             }
             if (line == null) {
                 line = MissionExpenseLine.builder().missionId(missionId).createdBy(callerId).build();
@@ -105,7 +111,7 @@ public class MissionExpenseService {
 
     /** DRAFT (≥ 1 ligne) → PENDING_FINANCE. Le soumetteur est retenu pour le contrôle à quatre yeux. */
     public MissionDto submit(Long missionId, Long callerId) {
-        Mission m = load(missionId);
+        Mission m = loadForUpdate(missionRepo, missionId);
         access.requireDesk(m, PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE);
         requireEligible(m);
         if (m.getExpenseStatus() != MissionExpenseStatus.DRAFT) {
@@ -146,7 +152,7 @@ public class MissionExpenseService {
      */
     @Transactional(readOnly = true)
     public MissionAttachmentStore.Payload downloadAttachment(Long missionId, Long lineId) {
-        Mission m = load(missionId);
+        Mission m = load(missionRepo, missionId);
         if (!access.canReadAsDesk(m)) throw MissionAccess.notFound(m);
         MissionExpenseLine line = lineOf(missionId, lineId);
         if (line.getAttachmentPath() == null) {
@@ -178,13 +184,7 @@ public class MissionExpenseService {
 
     /** Refus finance : motif obligatoire, les frais repartent en brouillon (RG12). */
     public MissionDto financeReject(Long missionId, String notes, Long callerId) {
-        if (!StringUtils.hasText(notes)) {
-            throw new AppException(ErrorCode.MISSION_REASON_REQUIRED, "Motif de refus obligatoire");
-        }
-        if (notes.trim().length() > MissionService.MAX_REASON) {
-            throw new AppException(ErrorCode.MISSION_REASON_TOO_LONG,
-                    "Motif trop long (" + MissionService.MAX_REASON + " caractères maximum)");
-        }
+        assertReason(notes, "Motif de refus obligatoire");
         Mission m = pendingFinance(missionId, callerId);
         m.setExpenseStatus(MissionExpenseStatus.DRAFT);
         stampFinance(m, callerId, notes);
@@ -198,7 +198,7 @@ public class MissionExpenseService {
 
     /** Frais modifiables : mission validée/terminée, frais NULL / DRAFT / FINANCE_VALIDATED. */
     private Mission editable(Long missionId) {
-        Mission m = load(missionId);
+        Mission m = loadForUpdate(missionRepo, missionId);
         access.requireDesk(m, PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE);
         requireEligible(m);
         if (m.getExpenseStatus() == MissionExpenseStatus.PENDING_FINANCE) {
@@ -218,7 +218,7 @@ public class MissionExpenseService {
     }
 
     private Mission pendingFinance(Long missionId, Long callerId) {
-        Mission m = load(missionId);
+        Mission m = loadForUpdate(missionRepo, missionId);
         access.requireDesk(m, MissionAccess.FACT_APPROVE_MISSION_COST);
         if (m.getExpenseStatus() != MissionExpenseStatus.PENDING_FINANCE) {
             throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION, "Ces frais n'attendent pas de décision financière");
@@ -243,18 +243,10 @@ public class MissionExpenseService {
                 .orElseThrow(() -> new AppException(ErrorCode.MISSION_NOT_FOUND, "Ligne de frais introuvable : id=" + lineId));
     }
 
-    private Mission load(Long id) {
-        return missionRepo.findById(id)
-                .orElseThrow(() -> new AppException(ErrorCode.MISSION_NOT_FOUND, "Mission introuvable : id=" + id));
-    }
-
     private static void stampFinance(Mission m, Long callerId, String notes) {
         m.setFinanceDecidedBy(callerId);
         m.setFinanceDecidedAt(OffsetDateTime.now());
         m.setFinanceNotes(trimToNull(notes));
     }
 
-    private static String trimToNull(String value) {
-        return StringUtils.hasText(value) ? value.trim() : null;
-    }
 }

@@ -10,7 +10,6 @@ import com.daf360.rh.repository.MissionChangeRepository;
 import com.daf360.rh.repository.MissionExpenseLineRepository;
 import com.daf360.rh.repository.MissionStatusHistoryRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -19,11 +18,13 @@ import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import com.daf360.rh.mission.MissionLookups.UserRow;
+
 /**
- * Mission → DTO. Batch-resolves the user names (Users) and the country labels (pays) in one
- * query each, and the expense totals in one query for a whole list — the queues are the hot path.
- * The detail view ({@code withDetail}) adds the status trail, the field-level changes, the
- * expense lines and the last finance refusal.
+ * Mission → DTO. Only maps: names, country labels and expense totals come in batch from
+ * {@link MissionLookups} (chunked for SQL Server's parameter limit). The detail view
+ * ({@code withDetail}) adds the status trail, the field-level changes, the expense lines and
+ * the last finance refusal; it is the only path that reads the lines themselves.
  */
 @Component
 @RequiredArgsConstructor
@@ -32,36 +33,54 @@ public class MissionMapper {
     /** Prefix of the history note written by a finance refusal (MissionExpenseService). */
     public static final String FINANCE_REFUSAL_PREFIX = "Refus finance";
 
-    private final JdbcTemplate jdbcTemplate;
+    private final MissionLookups lookups;
     private final MissionExpenseLineRepository lineRepo;
     private final MissionChangeRepository changeRepo;
     private final MissionStatusHistoryRepository historyRepo;
 
     public List<MissionDto> toDtos(List<Mission> missions) {
         if (missions == null || missions.isEmpty()) return List.of();
-        List<Long> ids = missions.stream().map(Mission::getId).toList();
-        Map<Long, BigDecimal> totals = new HashMap<>();
-        for (MissionExpenseLine l : lineRepo.findByMissionIdIn(ids)) {
-            if (l.getAmount() != null) totals.merge(l.getMissionId(), l.getAmount(), BigDecimal::add);
+        Map<Long, BigDecimal> totals = lookups.expenseTotals(missions.stream().map(Mission::getId).toList());
+        List<MissionDto> out = mapAll(missions);
+        for (int i = 0; i < missions.size(); i++) {
+            Mission m = missions.get(i);
+            out.get(i).setExpenseTotal(total(m, totals.get(m.getId())));
         }
+        return out;
+    }
+
+    /** Self-Service list (§7): no expense data at all — totals and lines are not even read. */
+    public List<MissionDto> toEmployeeDtos(List<Mission> missions) {
+        if (missions == null || missions.isEmpty()) return List.of();
+        return mapAll(missions).stream().map(MissionMapper::toEmployeeView).toList();
+    }
+
+    /** Self-Service detail (§7): same as {@link #toEmployeeDtos}. */
+    public MissionDto toEmployeeDto(Mission m) {
+        return toEmployeeDtos(List.of(m)).get(0);
+    }
+
+    private List<MissionDto> mapAll(List<Mission> missions) {
         Set<Long> userIds = new LinkedHashSet<>();
         Set<Long> paysIds = new LinkedHashSet<>();
         missions.forEach(m -> collect(m, userIds, paysIds));
-        Map<Long, UserRow> users = userRows(userIds);
+        Map<Long, UserRow> users = lookups.users(userIds);
         users.values().forEach(u -> addIfPresent(paysIds, u.paysId()));
-        Map<Long, String> pays = paysNames(paysIds);
-        return missions.stream().map(m -> {
-            MissionDto dto = map(m, users, pays);
-            dto.setExpenseTotal(m.getExpenseStatus() == null && !totals.containsKey(m.getId())
-                    ? null : totals.getOrDefault(m.getId(), BigDecimal.ZERO));
-            return dto;
-        }).toList();
+        Map<Long, String> pays = lookups.paysNames(paysIds);
+        return new ArrayList<>(missions.stream().map(m -> map(m, users, pays)).toList());
+    }
+
+    /** NULL = « Non saisis » (no expense status and no line). */
+    private static BigDecimal total(Mission m, BigDecimal sum) {
+        if (m.getExpenseStatus() == null && sum == null) return null;
+        return sum == null ? BigDecimal.ZERO : sum;
     }
 
     public MissionDto toDto(Mission m, boolean withDetail) {
+        if (!withDetail) return toDtos(List.of(m)).get(0);
         List<MissionExpenseLine> lines = lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(m.getId());
-        List<MissionStatusHistory> history = withDetail ? historyRepo.findByMissionIdOrderByCreatedAtAscIdAsc(m.getId()) : List.of();
-        List<MissionChange> changes = withDetail ? changeRepo.findByMissionIdOrderByCreatedAtAscIdAsc(m.getId()) : List.of();
+        List<MissionStatusHistory> history = historyRepo.findByMissionIdOrderByCreatedAtAscIdAsc(m.getId());
+        List<MissionChange> changes = changeRepo.findByMissionIdOrderByCreatedAtAscIdAsc(m.getId());
 
         Set<Long> userIds = new LinkedHashSet<>();
         Set<Long> paysIds = new LinkedHashSet<>();
@@ -75,16 +94,16 @@ public class MissionMapper {
         changes.stream().filter(c -> "destinationPaysId".equals(c.getField())).forEach(c -> {
             addIfPresent(paysIds, parseLong(c.getOldValue()), parseLong(c.getNewValue()));
         });
-        Map<Long, UserRow> users = userRows(userIds);
+        Map<Long, UserRow> users = lookups.users(userIds);
         users.values().forEach(u -> addIfPresent(paysIds, u.paysId()));
-        Map<Long, String> pays = paysNames(paysIds);
+        Map<Long, String> pays = lookups.paysNames(paysIds);
 
         MissionDto dto = map(m, users, pays);
-        BigDecimal total = lines.stream().map(MissionExpenseLine::getAmount).filter(Objects::nonNull)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        dto.setExpenseTotal(m.getExpenseStatus() == null && lines.isEmpty() ? null : total);
+        BigDecimal sum = lines.isEmpty() ? null : lines.stream().map(MissionExpenseLine::getAmount)
+                .filter(Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
+        dto.setExpenseTotal(total(m, sum));
 
-        if (withDetail) {
+        {
             dto.setExpenseLines(lines.stream().map(MissionMapper::lineDto).toList());
             dto.setHistory(history.stream().map(h -> {
                 MissionHistoryEntryDto e = new MissionHistoryEntryDto();
@@ -132,6 +151,7 @@ public class MissionMapper {
         dto.setFinanceDecidedByName(null);
         dto.setFinanceDecidedAt(null);
         dto.setFinanceNotes(null);
+        dto.setDecisionReason(null);
         return dto;
     }
 
@@ -144,8 +164,8 @@ public class MissionMapper {
             addIfPresent(userIds, m.getEmployeeUserId());
             addIfPresent(paysIds, m.getDestinationPaysId());
         });
-        Map<Long, UserRow> users = userRows(userIds);
-        Map<Long, String> pays = paysNames(paysIds);
+        Map<Long, UserRow> users = lookups.users(userIds);
+        Map<Long, String> pays = lookups.paysNames(paysIds);
         return missions.stream().map(m -> {
             MissionCalendarEventDto e = new MissionCalendarEventDto();
             e.setId(m.getId());
@@ -170,17 +190,6 @@ public class MissionMapper {
         String joined = Arrays.stream(new String[]{m.getCity(), country})
                 .filter(StringUtils::hasText).map(String::trim).collect(Collectors.joining(", "));
         return joined.isEmpty() ? null : joined;
-    }
-
-    /** id → French label of the pays table, in one query. */
-    public Map<Long, String> paysNames(Collection<Long> ids) {
-        if (ids == null || ids.isEmpty()) return Map.of();
-        String placeholders = ids.stream().map(id -> "?").collect(Collectors.joining(","));
-        Map<Long, String> byId = new HashMap<>();
-        jdbcTemplate.query("SELECT id, french_label FROM pays WHERE id IN (" + placeholders + ")",
-                (org.springframework.jdbc.core.RowCallbackHandler) rs -> byId.put(rs.getLong("id"), rs.getString("french_label")),
-                ids.toArray());
-        return byId;
     }
 
     // ── internals ─────────────────────────────────────────────────────────────
@@ -289,30 +298,8 @@ public class MissionMapper {
         try { return Long.valueOf(v.trim()); } catch (NumberFormatException e) { return null; }
     }
 
-    // ── Users lookup ──────────────────────────────────────────────────────────
-
-    public record UserRow(Long id, String fullName, String roleName, Long paysId) {}
-
-    /** id → name/role/pays for a batch of users, in one query. */
-    public Map<Long, UserRow> userRows(Collection<Long> userIds) {
-        if (userIds == null || userIds.isEmpty()) return Map.of();
-        String placeholders = userIds.stream().map(id -> "?").collect(Collectors.joining(","));
-        List<UserRow> rows = jdbcTemplate.query(
-                "SELECT u.id, u.fullName, u.pays_id, r.frenchName AS role_name "
-                        + "FROM Users u LEFT JOIN Roles r ON r.id = u.role_id "
-                        + "WHERE u.id IN (" + placeholders + ")",
-                (rs, rn) -> new UserRow(rs.getLong("id"), rs.getString("fullName"),
-                        rs.getString("role_name"), rs.getObject("pays_id", Long.class)),
-                userIds.toArray());
-        Map<Long, UserRow> byId = new LinkedHashMap<>();
-        if (rows != null) rows.forEach(u -> byId.put(u.id(), u));
-        return byId;
-    }
-
-    public static String nameOf(Map<Long, UserRow> users, Long id) {
-        if (id == null) return null;
-        UserRow row = users.get(id);
-        return row == null ? null : row.fullName();
+    private static String nameOf(Map<Long, UserRow> users, Long id) {
+        return MissionLookups.nameOf(users, id);
     }
 
     private static void addIfPresent(Set<Long> target, Long... ids) {

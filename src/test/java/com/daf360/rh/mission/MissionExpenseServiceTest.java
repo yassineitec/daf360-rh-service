@@ -82,6 +82,7 @@ class MissionExpenseServiceTest {
                 .startDate(LocalDate.of(2026, 12, 20)).endDate(LocalDate.of(2026, 12, 22))
                 .status(status).expenseStatus(expenseStatus).build();
         when(missionRepo.findById(5L)).thenReturn(Optional.of(m));
+        when(missionRepo.findByIdForUpdate(5L)).thenReturn(Optional.of(m));
         return m;
     }
 
@@ -189,7 +190,10 @@ class MissionExpenseServiceTest {
         as("RH_MANAGE_MISSION_BILLETERIE");
         mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
         assertThatThrownBy(() -> service.save(5L, request("EUR", line(99L, MissionExpenseCategory.MEALS, "42")), DESK))
-                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
+                .satisfies(e -> {
+                    assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_EXPENSE_LINE_UNKNOWN);
+                    assertThat(codeOf(e).getStatus().value()).isEqualTo(422);
+                });
     }
 
     // 6
@@ -379,5 +383,31 @@ class MissionExpenseServiceTest {
         mission(MissionStatus.VALIDATED, MissionExpenseStatus.PENDING_FINANCE, TN).setExpenseSubmittedBy(DESK);
         assertThatThrownBy(() -> service.financeReject(5L, "x".repeat(901), FINANCE))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_REASON_TOO_LONG));
+    }
+
+    @Test
+    void save_nothingOnAMissionWithoutExpenses_staysNotEntered() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        Mission m = mission(MissionStatus.VALIDATED, null, TN);
+
+        service.save(5L, request("EUR"), DESK);
+
+        assertThat(m.getExpenseStatus()).isNull();
+        verify(historyRepo, never()).save(any());
+        verify(lineRepo, never()).saveAll(any());
+        verify(missionRepo, never()).save(any());
+    }
+
+    @Test
+    void writes_loadTheMissionLocked() {
+        as("RH_MANAGE_MISSION_BILLETERIE", "FACT_APPROVE_MISSION_COST");
+        Mission m = mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
+        when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(5L)).thenReturn(List.of(stored(2L, null)));
+        service.save(5L, request("EUR", line(2L, MissionExpenseCategory.MEALS, "5")), DESK);
+        service.submit(5L, DESK);
+        service.financeApprove(5L, null, FINANCE);
+        verify(missionRepo, times(3)).findByIdForUpdate(5L);
+        verify(missionRepo, never()).findById(anyLong());
+        assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.FINANCE_VALIDATED);
     }
 }
