@@ -114,6 +114,27 @@ public class MissionMapper {
         return dto;
     }
 
+    /**
+     * Self-Service view (§7 « aucun montant ») — the employee reads the mission, never its
+     * expenses or the finance decision. Shared by /my and /my/{id} so they cannot drift.
+     */
+    public static MissionDto toEmployeeView(MissionDto dto) {
+        if (dto == null) return null;
+        dto.setExpenseStatus(null);
+        dto.setExpenseCurrency(null);
+        dto.setExpenseTotal(null);
+        dto.setExpenseLines(null);
+        dto.setExpenseSubmittedBy(null);
+        dto.setExpenseSubmittedByName(null);
+        dto.setExpenseSubmittedAt(null);
+        dto.setLastFinanceRefusal(null);
+        dto.setFinanceDecidedBy(null);
+        dto.setFinanceDecidedByName(null);
+        dto.setFinanceDecidedAt(null);
+        dto.setFinanceNotes(null);
+        return dto;
+    }
+
     /** Calendar events, names and destinations resolved in batch. */
     public List<MissionCalendarEventDto> toEvents(List<Mission> missions) {
         if (missions == null || missions.isEmpty()) return List.of();

@@ -90,7 +90,33 @@ class MissionServiceV3Test {
         d.setId(m.getId());
         d.setStatus(m.getStatus());
         d.setExpenseStatus(m.getExpenseStatus());
+        d.setExpenseCurrency("EUR");
+        d.setExpenseTotal(java.math.BigDecimal.TEN);
+        d.setExpenseLines(List.of(new com.daf360.rh.dto.mission.MissionExpenseLineDto()));
+        d.setExpenseSubmittedBy(DESK);
+        d.setExpenseSubmittedByName("Desk");
+        d.setExpenseSubmittedAt(java.time.OffsetDateTime.now());
+        d.setLastFinanceRefusal("non");
+        d.setFinanceDecidedBy(OTHER);
+        d.setFinanceDecidedByName("Fin");
+        d.setFinanceDecidedAt(java.time.OffsetDateTime.now());
+        d.setFinanceNotes("ok");
         return d;
+    }
+
+    static void assertNoExpenseData(MissionDto d) {
+        assertThat(d.getExpenseStatus()).isNull();
+        assertThat(d.getExpenseCurrency()).isNull();
+        assertThat(d.getExpenseTotal()).isNull();
+        assertThat(d.getExpenseLines()).isNull();
+        assertThat(d.getExpenseSubmittedBy()).isNull();
+        assertThat(d.getExpenseSubmittedByName()).isNull();
+        assertThat(d.getExpenseSubmittedAt()).isNull();
+        assertThat(d.getLastFinanceRefusal()).isNull();
+        assertThat(d.getFinanceDecidedBy()).isNull();
+        assertThat(d.getFinanceDecidedByName()).isNull();
+        assertThat(d.getFinanceDecidedAt()).isNull();
+        assertThat(d.getFinanceNotes()).isNull();
     }
 
     Mission mission(MissionStatus status, long paysId) {
@@ -394,8 +420,9 @@ class MissionServiceV3Test {
         assertThatThrownBy(() -> service.getById(5L, OTHER))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
         as("FACT_APPROVE_MISSION_COST");
+        mission(MissionStatus.VALIDATED, TN).setExpenseStatus(MissionExpenseStatus.PENDING_FINANCE);
         assertThat(service.getById(5L, OTHER).getId()).isEqualTo(5L);
-        mission(MissionStatus.VALIDATED, EG);
+        mission(MissionStatus.VALIDATED, EG).setExpenseStatus(MissionExpenseStatus.PENDING_FINANCE);
         assertThatThrownBy(() -> service.getById(5L, OTHER))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
     }
@@ -430,5 +457,85 @@ class MissionServiceV3Test {
         assertThat(h.getActorUserId()).isNull();
         assertThat(h.getFromStatus()).isEqualTo("VALIDATED");
         assertThat(h.getToStatus()).isEqualTo("COMPLETED");
+    }
+
+    // -- Review fixes (2026-12-16) --
+
+    @Test
+    void selfService_listAndDetail_hideAllExpenseData() {
+        Mission m = mission(MissionStatus.VALIDATED, TN);
+        m.setExpenseStatus(MissionExpenseStatus.FINANCE_VALIDATED);
+        when(missionRepo.findVisibleToEmployee(EMPLOYEE)).thenReturn(List.of(m));
+
+        List<MissionDto> mine = service.listMine(EMPLOYEE);
+        assertThat(mine).hasSize(1);
+        assertNoExpenseData(mine.get(0));
+        assertNoExpenseData(service.getForEmployee(5L, EMPLOYEE));
+    }
+
+    @Test
+    void financeOnly_readsOnlySubmittedOrFinanceValidatedExpenses() {
+        as("FACT_APPROVE_MISSION_COST");
+        Mission m = mission(MissionStatus.VALIDATED, TN);
+        assertThatThrownBy(() -> service.getById(5L, OTHER))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
+        m.setExpenseStatus(MissionExpenseStatus.DRAFT);
+        assertThatThrownBy(() -> service.getById(5L, OTHER))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
+        m.setExpenseStatus(MissionExpenseStatus.PENDING_FINANCE);
+        assertThat(service.getById(5L, OTHER).getId()).isEqualTo(5L);
+        m.setExpenseStatus(MissionExpenseStatus.FINANCE_VALIDATED);
+        assertThat(service.getById(5L, OTHER).getId()).isEqualTo(5L);
+
+        // the expenses desk reads any mission of its country scope
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        m.setExpenseStatus(null);
+        assertThat(service.getById(5L, OTHER).getId()).isEqualTo(5L);
+    }
+
+    @Test
+    void refuse_blockedWhenExpensesAreFinanceValidated_allowedWithDraft() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_REFUSE_MISSION");
+        Mission m = mission(MissionStatus.PENDING_VALIDATION, TN);
+        m.setExpenseStatus(MissionExpenseStatus.FINANCE_VALIDATED);
+        assertThatThrownBy(() -> service.refuse(5L, "Annulée", DESK))
+                .satisfies(e -> {
+                    assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_TRANSITION);
+                    assertThat(e.getMessage()).contains("Frais déjà validés par la finance");
+                });
+        assertThat(m.getStatus()).isEqualTo(MissionStatus.PENDING_VALIDATION);
+
+        m.setExpenseStatus(MissionExpenseStatus.DRAFT);
+        service.refuse(5L, "Annulée", DESK);
+        assertThat(m.getStatus()).isEqualTo(MissionStatus.REFUSED);
+        assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
+    }
+
+    @Test
+    void postpone_recordsTheDecision_andValidateClearsTheReason() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_POSTPONE_MISSION", "RH_VALIDATE_MISSION");
+        Mission m = mission(MissionStatus.VALIDATED, TN);
+        m.setDecidedBy(PLANNER);
+
+        service.postpone(5L, postpone(LocalDate.of(2027, 1, 10), LocalDate.of(2027, 1, 12), "  Client absent  "), DESK);
+        assertThat(m.getDecidedBy()).isEqualTo(DESK);
+        assertThat(m.getDecidedAt()).isNotNull();
+        assertThat(m.getDecisionReason()).isEqualTo("Client absent");
+
+        service.validate(5L, OTHER);
+        assertThat(m.getDecidedBy()).isEqualTo(OTHER);
+        assertThat(m.getDecisionReason()).isNull();
+    }
+
+    @Test
+    void reasons_longerThan900_areRejected() {
+        as("RH_VIEW_ALL_MISSIONS", "RH_POSTPONE_MISSION", "RH_REFUSE_MISSION");
+        mission(MissionStatus.PENDING_VALIDATION, TN);
+        String tooLong = "x".repeat(901);
+        assertThatThrownBy(() -> service.refuse(5L, tooLong, DESK))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_REASON_TOO_LONG));
+        assertThatThrownBy(() -> service.postpone(5L, postpone(LocalDate.of(2027, 1, 10), LocalDate.of(2027, 1, 12), tooLong), DESK))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_REASON_TOO_LONG));
+        service.refuse(5L, "x".repeat(900), DESK);
     }
 }

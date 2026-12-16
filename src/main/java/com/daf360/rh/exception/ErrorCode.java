@@ -75,6 +75,8 @@ public enum ErrorCode {
     MISSION_EXPENSES_LOCKED         (HttpStatus.CONFLICT,                 "Les frais ne sont plus modifiables à ce stade"),
     MISSION_ATTACHMENT_INVALID      (HttpStatus.BAD_REQUEST,              "Justificatif invalide"),
     MISSION_FOUR_EYES               (HttpStatus.FORBIDDEN,                "Validation par une autre personne requise"),
+    MISSION_ATTACHMENT_NOT_FOUND    (HttpStatus.NOT_FOUND,                "Justificatif introuvable"),
+    MISSION_REASON_TOO_LONG         (HttpStatus.BAD_REQUEST,              "Motif trop long (900 caractères maximum)"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");
 

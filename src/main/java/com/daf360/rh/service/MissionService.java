@@ -134,16 +134,13 @@ public class MissionService {
     }
 
     /**
-     * Detail. RH : périmètre de consultation ; « Frais des missions » et finance : pays du rôle.
-     * Hors de tout périmètre : la mission « n'existe pas » (404).
+     * Detail. RH : périmètre de consultation ; « Frais des missions » : pays du rôle ; finance
+     * seule : pays du rôle ET frais soumis ou validés (RG03). Sinon la mission « n'existe pas » (404).
      */
     @Transactional(readOnly = true)
     public MissionDto getById(Long id, Long callerId) {
         Mission m = load(id);
-        boolean desk = (access.has(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
-                        || access.has(MissionAccess.FACT_APPROVE_MISSION_COST))
-                && access.inCountryScope(m);
-        if (!desk && !access.canSee(m, callerId)) throw MissionAccess.notFound(m);
+        if (!access.canSee(m, callerId) && !access.canReadAsDesk(m)) throw MissionAccess.notFound(m);
         return mapper.toDto(m, true);
     }
 
@@ -205,12 +202,21 @@ public class MissionService {
         return mapper.toDto(saved, true);
     }
 
-    /** Refuser (RH_REFUSE_MISSION) : PENDING_VALIDATION → REFUSED, motif obligatoire. */
+    /**
+     * Refuser (RH_REFUSE_MISSION) : PENDING_VALIDATION → REFUSED, motif obligatoire. Bloqué si les
+     * frais sont déjà validés par la finance (cas d'une mission validée puis reportée) ; des frais
+     * en brouillon restent en base, verrouillés (une mission refusée n'accepte plus de frais).
+     */
     public MissionDto refuse(Long id, String reason, Long callerId) {
         Mission m = load(id);
         access.require(m, callerId, PermissionCatalog.RH_REFUSE_MISSION);
         requireStatus(m, MissionStatus.PENDING_VALIDATION);
         assertReason(reason, "Motif de refus obligatoire");
+        if (m.getExpenseStatus() == MissionExpenseStatus.FINANCE_VALIDATED) {
+            // RG01: a refused mission carries no expenses, and finance already accepted these.
+            throw new AppException(ErrorCode.MISSION_INVALID_TRANSITION,
+                    "Frais déjà validés par la finance : revalidez la mission ou modifiez d'abord les frais");
+        }
         m.setStatus(MissionStatus.REFUSED);
         stampDecision(m, callerId, reason.trim());
         Mission saved = missionRepo.save(m);
@@ -239,6 +245,8 @@ public class MissionService {
         m.setStartDate(req.getStartDate());
         m.setEndDate(req.getEndDate());
         m.setStatus(MissionStatus.PENDING_VALIDATION);
+        // The postponement is the latest RH decision: « décidée par » must not show a stale validation.
+        stampDecision(m, callerId, req.getReason().trim());
         m.setUpdatedAt(OffsetDateTime.now());
         if (m.getExpenseStatus() == MissionExpenseStatus.PENDING_FINANCE) {
             m.setExpenseStatus(MissionExpenseStatus.DRAFT);
@@ -256,7 +264,8 @@ public class MissionService {
 
     @Transactional(readOnly = true)
     public List<MissionDto> listMine(Long callerId) {
-        return mapper.toDtos(missionRepo.findVisibleToEmployee(callerId));
+        return mapper.toDtos(missionRepo.findVisibleToEmployee(callerId)).stream()
+                .map(MissionMapper::toEmployeeView).toList();
     }
 
     /** The employee's own mission, only once validated or completed (§7); anything else is 404. */
@@ -266,12 +275,8 @@ public class MissionService {
         if (!Objects.equals(m.getEmployeeUserId(), callerId) || m.getStatus() == null || !m.getStatus().acceptsExpenses()) {
             throw MissionAccess.notFound(m);
         }
-        MissionDto dto = mapper.toDto(m, false);
         // Self-service is read-only and shows the mission, not the money (§7).
-        dto.setExpenseLines(null);
-        dto.setExpenseTotal(null);
-        dto.setFinanceNotes(null);
-        return dto;
+        return MissionMapper.toEmployeeView(mapper.toDto(m, false));
     }
 
     @Transactional(readOnly = true)
@@ -372,8 +377,14 @@ public class MissionService {
         }
     }
 
+    /** Max reason length: the history note (« Mission reportée — » + reason) must fit NVARCHAR(1000). */
+    public static final int MAX_REASON = 900;
+
     private static void assertReason(String notes, String message) {
         if (!StringUtils.hasText(notes)) throw new AppException(ErrorCode.MISSION_REASON_REQUIRED, message);
+        if (notes.trim().length() > MAX_REASON) {
+            throw new AppException(ErrorCode.MISSION_REASON_TOO_LONG, "Motif trop long (" + MAX_REASON + " caractères maximum)");
+        }
     }
 
     private Long paysIdOf(Long userId) {

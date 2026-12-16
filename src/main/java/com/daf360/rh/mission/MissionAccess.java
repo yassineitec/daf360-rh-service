@@ -2,6 +2,7 @@ package com.daf360.rh.mission;
 
 import com.daf360.rh.common.PermissionCatalog;
 import com.daf360.rh.domain.Mission;
+import com.daf360.rh.domain.enums.MissionExpenseStatus;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.security.TenantService;
@@ -46,6 +47,19 @@ public class MissionAccess {
         if (seesAllOfScope()) return inCountryScope(m);
         boolean personal = has(PermissionCatalog.RH_VIEW_MISSIONS) || has(PermissionCatalog.RH_CREATE_MISSION);
         return personal && Objects.equals(m.getCreatedBy(), callerId);
+    }
+
+    /**
+     * Lecture par le guichet frais ou par la finance (détail, justificatifs). Le guichet frais
+     * (RH_MANAGE_MISSION_BILLETERIE) lit toute mission de ses pays ; la finance seule ne lit que
+     * des frais qui lui ont été soumis ou qu'elle a validés (RG03).
+     */
+    public boolean canReadAsDesk(Mission m) {
+        if (!inCountryScope(m)) return false;
+        if (has(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)) return true;
+        return has(FACT_APPROVE_MISSION_COST)
+                && (m.getExpenseStatus() == MissionExpenseStatus.PENDING_FINANCE
+                    || m.getExpenseStatus() == MissionExpenseStatus.FINANCE_VALIDATED);
     }
 
     /** Action RH (axe 2) dans le périmètre (axe 1). */

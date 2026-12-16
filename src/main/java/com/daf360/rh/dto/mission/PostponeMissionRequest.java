@@ -17,7 +17,8 @@ public class PostponeMissionRequest {
     @NotNull
     private LocalDate endDate;
 
+    /** 900 max: the history note « Mission reportée — {reason} » must fit NVARCHAR(1000). */
     @NotBlank
-    @Size(max = 1000)
+    @Size(max = 900)
     private String reason;
 }

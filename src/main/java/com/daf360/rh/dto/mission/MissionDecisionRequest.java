@@ -11,6 +11,6 @@ import lombok.Data;
 @Data
 public class MissionDecisionRequest {
 
-    @Size(max = 1000)
+    @Size(max = 900)
     private String notes;
 }

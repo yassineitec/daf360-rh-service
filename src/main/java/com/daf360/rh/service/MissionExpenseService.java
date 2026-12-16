@@ -140,13 +140,14 @@ public class MissionExpenseService {
         return mapper.toDto(missionRepo.save(m), true);
     }
 
-    /** RH (frais) ou finance, dans le périmètre pays du rôle ; sinon la mission « n'existe pas ». */
+    /**
+     * Guichet frais : toute mission de ses pays ; finance : seulement des frais soumis ou validés
+     * (RG03). Sinon la mission « n'existe pas ».
+     */
     @Transactional(readOnly = true)
     public MissionAttachmentStore.Payload downloadAttachment(Long missionId, Long lineId) {
         Mission m = load(missionId);
-        boolean desk = access.has(PermissionCatalog.RH_MANAGE_MISSION_BILLETERIE)
-                || access.has(MissionAccess.FACT_APPROVE_MISSION_COST);
-        if (!desk || !access.inCountryScope(m)) throw MissionAccess.notFound(m);
+        if (!access.canReadAsDesk(m)) throw MissionAccess.notFound(m);
         MissionExpenseLine line = lineOf(missionId, lineId);
         if (line.getAttachmentPath() == null) {
             throw new AppException(ErrorCode.MISSION_ATTACHMENT_INVALID, "Aucun justificatif sur cette dépense");
@@ -179,6 +180,10 @@ public class MissionExpenseService {
     public MissionDto financeReject(Long missionId, String notes, Long callerId) {
         if (!StringUtils.hasText(notes)) {
             throw new AppException(ErrorCode.MISSION_REASON_REQUIRED, "Motif de refus obligatoire");
+        }
+        if (notes.trim().length() > MissionService.MAX_REASON) {
+            throw new AppException(ErrorCode.MISSION_REASON_TOO_LONG,
+                    "Motif trop long (" + MissionService.MAX_REASON + " caractères maximum)");
         }
         Mission m = pendingFinance(missionId, callerId);
         m.setExpenseStatus(MissionExpenseStatus.DRAFT);

@@ -354,4 +354,30 @@ class MissionExpenseServiceTest {
         assertThatThrownBy(() -> service.downloadAttachment(5L, 3L))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
     }
+
+    @Test
+    void attachment_download_financeOnly_needsSubmittedOrValidatedExpenses_deskAlways() {
+        MissionExpenseLine l = stored(3L, "missions/5/3-x.pdf");
+        when(lineRepo.findById(3L)).thenReturn(Optional.of(l));
+        when(store.read(any(), any(), any())).thenReturn(new MissionAttachmentStore.Payload(new byte[]{1}, "x.pdf", "application/pdf"));
+
+        as("FACT_APPROVE_MISSION_COST");
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
+        assertThatThrownBy(() -> service.downloadAttachment(5L, 3L))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_NOT_FOUND));
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.FINANCE_VALIDATED, TN);
+        assertThat(service.downloadAttachment(5L, 3L)).isNotNull();
+
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
+        assertThat(service.downloadAttachment(5L, 3L)).isNotNull();
+    }
+
+    @Test
+    void financeReject_reasonLongerThan900_isRejected() {
+        as("FACT_APPROVE_MISSION_COST");
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.PENDING_FINANCE, TN).setExpenseSubmittedBy(DESK);
+        assertThatThrownBy(() -> service.financeReject(5L, "x".repeat(901), FINANCE))
+                .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_REASON_TOO_LONG));
+    }
 }
