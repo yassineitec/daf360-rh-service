@@ -31,7 +31,7 @@ import java.util.stream.Collectors;
  * de changement de statut et dans les couleurs de badge — mais AUCUN code ne les écrivait.
  * Deux statuts inatteignables, sauf à ce qu'un RH les pose à la main le bon matin puis les
  * retire le bon soir. Les ordres de mission portent pourtant déjà tout ce qu'il faut :
- * `start_date`, `end_date`, et un statut `APPROVED` qui dit que le déplacement est acté.
+ * `start_date`, `end_date`, et un statut `VALIDATED` (V155) qui dit que le déplacement est acté.
  *
  * CE QU'ELLE FAIT, ET RIEN DE PLUS
  * -----------------------------------------------------------------------------
@@ -177,7 +177,7 @@ public class PresenceStatusJob {
     }
 
     /**
-     * Les utilisateurs qu'un ordre de mission APPROUVÉ couvre aujourd'hui.
+     * Les utilisateurs qu'un ordre de mission VALIDÉ couvre aujourd'hui.
      *
      * <p>Une requête pour toute l'entité, pas une par employé : la passe traite des
      * centaines de profils, et `MissionRepository` n'offre que des recherches par
@@ -185,8 +185,10 @@ public class PresenceStatusJob {
      */
     private Set<Long> usersOnMission(Set<Long> userIds, LocalDate today) {
         if (userIds.isEmpty()) return Set.of();
-        List<Mission> covering = missionRepository.findApprovedCovering(
-                userIds, MissionStatus.APPROVED, today);
+        // V155: a VALIDATED mission covers its days; COMPLETED is kept so the day the nightly
+        // completion job runs leaves no hole.
+        List<Mission> covering = missionRepository.findCovering(
+                userIds, java.util.EnumSet.of(MissionStatus.VALIDATED, MissionStatus.COMPLETED), today);
         return covering.stream().map(Mission::getEmployeeUserId).collect(Collectors.toSet());
     }
 }

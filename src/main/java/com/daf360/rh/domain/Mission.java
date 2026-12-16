@@ -1,5 +1,6 @@
 package com.daf360.rh.domain;
 
+import com.daf360.rh.domain.enums.MissionExpenseStatus;
 import com.daf360.rh.domain.enums.MissionScope;
 import com.daf360.rh.domain.enums.MissionStatus;
 import jakarta.persistence.*;
@@ -9,12 +10,16 @@ import java.time.LocalDate;
 import java.time.OffsetDateTime;
 
 /**
- * Maps [dbo].[missions] in DAF360_HR (V78) — one ordre de mission.
+ * Maps [dbo].[missions] in DAF360_HR (V78, V154, V155) — one ordre de mission.
  *
- * The row travels through three desks: the manager who plans it, RH who prices it in the
- * billeterie screen, and finance who takes the final decision. Each desk writes its own
- * pair of columns and never touches the others'; the full trail is in
- * {@link MissionStatusHistory}.
+ * V155 (spécification v3): two separate statuses. {@code status} is the MISSION (RH
+ * decision: validate / refuse / postpone, then COMPLETED by the nightly job);
+ * {@code expenseStatus} is the EXPENSES (draft → pending finance → finance validated).
+ * The expense lines live in {@link MissionExpenseLine}; the full trail is in
+ * {@link MissionStatusHistory} (kind MISSION / EXPENSES) and {@link MissionChange}.
+ *
+ * The v1/v2 columns (responsable, address, request_validated_*, hr_*, cancelled_*) stay
+ * mapped so they remain readable; no v3 code path writes them.
  *
  * Everyone is a {@code Users.id}, not an {@code employee_profile_id}: the "who may plan a
  * mission for whom" rule is the role hierarchy (Users.role_id → Roles.parent_role_id), and
@@ -63,8 +68,7 @@ public class Mission {
     private String details;
 
     /**
-     * Whole days, in the mission's own country — deliberately not DATETIMEOFFSET. The only
-     * hours that matter are the travel times, and those live on {@link MissionExpense}.
+     * Whole days, in the mission's own country — deliberately not DATETIMEOFFSET.
      */
     @Column(name = "start_date", nullable = false)
     private LocalDate startDate;
@@ -108,6 +112,30 @@ public class Mission {
 
     @Column(name = "request_validated_at", columnDefinition = "DATETIMEOFFSET(6)")
     private OffsetDateTime requestValidatedAt;
+
+    /** Statut des frais (V155). NULL = aucun frais saisi (« Non saisis »). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "expense_status", length = 30)
+    private MissionExpenseStatus expenseStatus;
+
+    @Column(name = "expense_currency", length = 3, columnDefinition = "nvarchar(3)")
+    private String expenseCurrency;
+
+    @Column(name = "expense_submitted_by")
+    private Long expenseSubmittedBy;
+
+    @Column(name = "expense_submitted_at", columnDefinition = "DATETIMEOFFSET(6)")
+    private OffsetDateTime expenseSubmittedAt;
+
+    /** Dernière décision RH (validation, refus) — V155. */
+    @Column(name = "decided_by")
+    private Long decidedBy;
+
+    @Column(name = "decided_at", columnDefinition = "DATETIMEOFFSET(6)")
+    private OffsetDateTime decidedAt;
+
+    @Column(name = "decision_reason", length = 1000, columnDefinition = "nvarchar(1000)")
+    private String decisionReason;
 
     @Column(name = "hr_validated_by")
     private Long hrValidatedBy;

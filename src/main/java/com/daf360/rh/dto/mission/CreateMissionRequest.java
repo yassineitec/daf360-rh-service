@@ -12,27 +12,22 @@ import java.time.LocalDate;
  * What a manager fills in when planning a mission.
  *
  * Not on this DTO, deliberately: the status, the pays and the author. The status is always
- * PENDING_HR, the pays is read from the employee and the author from the JWT — accepting
+ * PENDING_VALIDATION, the pays is read from the employee and the author from the JWT — accepting
  * any of the three from the client would let a manager plan a mission for someone else's
  * team, or drop a pre-approved one straight into finance's queue.
  */
 @Data
 public class CreateMissionRequest {
 
-    /** Users.id of the traveller. Must be a descendant of the caller's role. */
+    /** Users.id of the traveller. Must be an active employee of the caller's country scope. */
     @NotNull
     private Long employeeUserId;
-
-    /** A colleague. Either this or {@code responsableName} is required. */
-    private Long responsableUserId;
-
-    @Size(max = 255)
-    private String responsableName;
 
     @NotBlank
     @Size(max = 255)
     private String title;
 
+    @Size(max = 2000)
     private String details;
 
     @NotNull
@@ -53,7 +48,4 @@ public class CreateMissionRequest {
     @NotBlank
     @Size(max = 120)
     private String city;
-
-    @Size(max = 500)
-    private String address;
 }

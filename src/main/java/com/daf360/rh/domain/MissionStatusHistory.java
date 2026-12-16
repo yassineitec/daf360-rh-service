@@ -31,6 +31,11 @@ public class MissionStatusHistory {
     @Column(name = "mission_id", nullable = false)
     private Long missionId;
 
+    /** MISSION (décision RH, report, clôture) ou EXPENSES (brouillon, soumission, décision finance) — V155. */
+    @Builder.Default
+    @Column(name = "kind", nullable = false, length = 10)
+    private String kind = "MISSION";
+
     /** Null for the very first entry (creation). */
     @Column(name = "from_status", length = 30)
     private String fromStatus;

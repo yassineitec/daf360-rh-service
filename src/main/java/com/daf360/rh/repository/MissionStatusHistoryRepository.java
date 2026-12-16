@@ -7,5 +7,6 @@ import java.util.List;
 
 public interface MissionStatusHistoryRepository extends JpaRepository<MissionStatusHistory, Long> {
 
-    List<MissionStatusHistory> findByMissionIdOrderByCreatedAtAsc(Long missionId);
+    /** Tie-break on id: two entries of the same transaction can share a timestamp. */
+    List<MissionStatusHistory> findByMissionIdOrderByCreatedAtAscIdAsc(Long missionId);
 }
