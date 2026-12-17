@@ -79,6 +79,17 @@ public enum ErrorCode {
     MISSION_REASON_TOO_LONG         (HttpStatus.BAD_REQUEST,              "Motif trop long (900 caractères maximum)"),
     MISSION_EXPENSE_LINE_UNKNOWN    (HttpStatus.UNPROCESSABLE_CONTENT,     "Ligne de frais inconnue pour cette mission"),
     MISSION_EMPLOYEE_NO_PAYS        (HttpStatus.BAD_REQUEST,              "Le collaborateur n'a pas de pays de rattachement"),
+    INTERN_NOT_FOUND                (HttpStatus.NOT_FOUND,                "Stagiaire introuvable"),
+    INTERNSHIP_NOT_FOUND            (HttpStatus.NOT_FOUND,                "Stage introuvable"),
+    INTERN_DOCUMENT_NOT_FOUND       (HttpStatus.NOT_FOUND,                "Document introuvable"),
+    INTERN_INVALID                  (HttpStatus.BAD_REQUEST,              "Données du dossier stagiaire invalides"),
+    INTERNSHIP_INVALID_PERIOD       (HttpStatus.BAD_REQUEST,              "Période de stage invalide"),
+    INTERNSHIP_OVERLAP              (HttpStatus.CONFLICT,                 "Ce stagiaire a déjà un stage sur cette période"),
+    INTERNSHIP_INVALID_TRANSITION   (HttpStatus.UNPROCESSABLE_CONTENT,    "Action impossible au statut actuel du stage"),
+    INTERN_ARCHIVED                 (HttpStatus.CONFLICT,                 "Dossier archivé : lecture seule"),
+    INTERN_SUPERVISOR_INVALID       (HttpStatus.UNPROCESSABLE_CONTENT,    "L'encadrant doit être un collaborateur actif"),
+    INTERN_DOCUMENT_INVALID         (HttpStatus.BAD_REQUEST,              "Document invalide"),
+    INTERNSHIP_CURRENCY_MISSING     (HttpStatus.UNPROCESSABLE_CONTENT,    "Devise du pays non paramétrée"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");
 
