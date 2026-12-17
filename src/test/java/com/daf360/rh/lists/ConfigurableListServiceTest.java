@@ -31,6 +31,7 @@ class ConfigurableListServiceTest {
     @Mock AuditService                    auditService;
     @Mock com.daf360.rh.security.TenantService tenantService;
     @Mock com.daf360.rh.repository.EmployeeProfileRepository profileRepo;
+    @Mock com.daf360.rh.internship.InternListUsage internListUsage;
 
     @InjectMocks ConfigurableListService service;
 
@@ -110,6 +111,20 @@ class ConfigurableListServiceTest {
                 anyString(),
                 eq("listTypeId=" + userValue.getListTypeId())
         );
+    }
+
+    @Test
+    void delete_valueUsedByInterns_isRefused() {
+        when(valueRepo.findById(20L)).thenReturn(Optional.of(userValue));
+        when(internListUsage.isUsed(20L)).thenReturn(true);
+
+        assertThatThrownBy(() -> service.deleteListValue(20L, ACTOR_ID))
+                .isInstanceOf(AppException.class)
+                .hasMessageContaining("stagiaires")
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.LIST_VALUE_IN_USE));
+
+        verify(valueRepo, never()).delete(any());
     }
 
     @Test

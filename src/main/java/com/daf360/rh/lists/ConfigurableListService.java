@@ -31,6 +31,8 @@ public class ConfigurableListService {
     private final AuditService                    auditService;
     private final TenantService                   tenantService;
     private final com.daf360.rh.repository.EmployeeProfileRepository profileRepo;
+    /** Stages (V156) : stagiaires, stages et documents portent des valeurs de liste (clés étrangères). */
+    private final com.daf360.rh.internship.InternListUsage internListUsage;
 
     // ── In-memory TTL cache ──────────────────────────────────────────────────
 
@@ -284,6 +286,10 @@ public class ConfigurableListService {
         // employee_profiles.contract_type stores this row's id as varchar — no FK can protect it.
         if (profileRepo.existsByContractTypeId(String.valueOf(id))) {
             throw new AppException(ErrorCode.LIST_VALUE_IN_USE);
+        }
+        if (internListUsage.isUsed(id)) {
+            throw new AppException(ErrorCode.LIST_VALUE_IN_USE,
+                    "Valeur utilisée par des stagiaires, des stages ou des documents — désactivez-la plutôt que de la supprimer");
         }
 
         auditService.log(
