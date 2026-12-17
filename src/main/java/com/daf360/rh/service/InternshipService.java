@@ -267,11 +267,16 @@ public class InternshipService {
         InternshipStatus status() { return InternshipStatusCalculator.of(s, today); }
     }
 
-    /** Stage verrouillé + son stagiaire verrouillé, périmètre, droit, dossier non archivé. */
+    /**
+     * Stagiaire verrouillé PUIS stage verrouillé (même ordre que les écritures de dossier : stagiaire
+     * d'abord — pas d'interblocage), périmètre, droit, dossier non archivé.
+     */
     private Ctx lockForWrite(Long internshipId, String code) {
-        Internship s = internshipRepo.findByIdForUpdate(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
-        Intern intern = internRepo.findByIdForUpdate(s.getInternId()).orElseThrow(() -> internshipNotFound(internshipId));
+        Long internId = internshipRepo.findById(internshipId).map(Internship::getInternId)
+                .orElseThrow(() -> internshipNotFound(internshipId));
+        Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> internshipNotFound(internshipId));
         if (!access.inScope(intern.getPaysId())) throw internshipNotFound(internshipId);
+        Internship s = internshipRepo.findByIdForUpdate(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
         access.require(intern, code);
         access.requireWritable(intern);
         return new Ctx(intern, s, clock.today(intern.getPaysId()));

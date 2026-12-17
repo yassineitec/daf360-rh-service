@@ -88,6 +88,7 @@ class InternshipServiceTest {
         stage = Internship.builder().id(50L).internId(5L).reference("ST-2026-0001")
                 .startDate(LocalDate.of(2026, 12, 1)).endDate(LocalDate.of(2027, 1, 31)).closed(false).supervisorUserId(20L).build();
         when(internshipRepo.findByIdForUpdate(50L)).thenReturn(Optional.of(stage));
+        when(internshipRepo.findById(50L)).thenReturn(Optional.of(stage));
     }
 
     @AfterEach void tearDown() { SecurityContextHolder.clearContext(); TenantContext.clear(); }
@@ -229,6 +230,7 @@ class InternshipServiceTest {
     @Test void updateInternship_otherCountry_is404() {
         Internship eg = Internship.builder().id(60L).internId(6L).startDate(TODAY).endDate(TODAY.plusDays(30)).closed(false).build();
         when(internshipRepo.findByIdForUpdate(60L)).thenReturn(Optional.of(eg));
+        when(internshipRepo.findById(60L)).thenReturn(Optional.of(eg));
         fails(() -> service.updateInternship(60L, req(TODAY, TODAY.plusDays(30)), ME), ErrorCode.INTERNSHIP_NOT_FOUND);
     }
 
