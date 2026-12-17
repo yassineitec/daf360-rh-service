@@ -159,8 +159,8 @@ public class InternshipQueryService {
         Map<Long, String> types = lookups.listLabels(rows.stream().map(DocRow::typeId).collect(Collectors.toSet()));
         Map<Long, String> users = lookups.userNames(rows.stream().map(DocRow::uploadedBy).collect(Collectors.toSet()));
         return rows.stream().map(r -> new InternDocumentDto(r.id(), r.internId(), r.matricule(), fullName(r.firstName(), r.lastName()),
-                r.internshipId(), r.reference(), r.typeId(), types.get(r.typeId()), r.fileName(), r.contentType(),
-                r.sizeBytes(), users.get(r.uploadedBy()), r.uploadedAt())).toList();
+                r.internshipId(), r.reference(), r.typeId(), get(types, r.typeId()), r.fileName(), r.contentType(),
+                r.sizeBytes(), get(users, r.uploadedBy()), r.uploadedAt())).toList();
     }
 
     // ── Internals ────────────────────────────────────────────────────────────
@@ -212,7 +212,7 @@ public class InternshipQueryService {
         rows.forEach(r -> { values.add(r.typeId()); depts.add(r.departmentId()); users.add(r.supervisorId()); });
         Map<Long, String> v = lookups.listLabels(values), d = lookups.departmentLabels(depts), u = lookups.userNames(users);
         return rows.stream().map(r -> new PlanningItemDto(r.internshipId(), r.reference(), r.internId(), r.matricule(),
-                fullName(r.firstName(), r.lastName()), v.get(r.typeId()), d.get(r.departmentId()), u.get(r.supervisorId()),
+                fullName(r.firstName(), r.lastName()), get(v, r.typeId()), get(d, r.departmentId()), get(u, r.supervisorId()),
                 r.startDate(), r.endDate(), r.actualEndDate(), r.effectiveEnd(), r.status(), r.archived())).toList();
     }
 
@@ -228,14 +228,14 @@ public class InternshipQueryService {
         Map<Long, String> pn = lookups.paysNames(pays), v = lookups.listLabels(values),
                 d = lookups.departmentLabels(depts), u = lookups.userNames(users);
         return rows.stream().map(r -> new InternListRowDto(r.internId(), r.matricule(), r.lastName(), r.firstName(), r.paysId(),
-                pn.get(r.paysId()), r.schoolValueId() != null ? v.get(r.schoolValueId()) : r.schoolLabel(), r.archived(),
-                r.internshipCount(), r.internshipId(), r.reference(), r.typeId(), v.get(r.typeId()), r.departmentId(),
-                d.get(r.departmentId()), r.supervisorId(), u.get(r.supervisorId()), r.startDate(), r.endDate(),
+                get(pn, r.paysId()), r.schoolValueId() != null ? get(v, r.schoolValueId()) : r.schoolLabel(), r.archived(),
+                r.internshipCount(), r.internshipId(), r.reference(), r.typeId(), get(v, r.typeId()), r.departmentId(),
+                get(d, r.departmentId()), r.supervisorId(), get(u, r.supervisorId()), r.startDate(), r.endDate(),
                 r.actualEndDate(), r.status())).toList();
     }
 
     private static List<CountDto> counts(List<IdCount> rows, Map<Long, String> labels) {
-        return rows.stream().map(c -> new CountDto(c.id(), labels.get(c.id()), c.n()))
+        return rows.stream().map(c -> new CountDto(c.id(), get(labels, c.id()), c.n()))
                 .sorted(Comparator.comparingLong(CountDto::count).reversed()).toList();
     }
 
@@ -310,4 +310,7 @@ public class InternshipQueryService {
                     rs.getString("last_name"), rs.getString("reference"));
         }
     }
+
+    /** Null-safe label lookup (an absent id has no label; immutable maps refuse a null key). */
+    private static <V> V get(Map<Long, V> map, Long id) { return id == null || map == null ? null : map.get(id); }
 }

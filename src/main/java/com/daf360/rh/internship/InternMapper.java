@@ -8,6 +8,7 @@ import com.daf360.rh.dto.internship.InternDocumentDto;
 import com.daf360.rh.dto.internship.InternDossierDto;
 import com.daf360.rh.dto.internship.InternHistoryEntryDto;
 import com.daf360.rh.dto.internship.InternshipDto;
+import com.daf360.rh.dto.internship.MyInternDto;
 import com.daf360.rh.repository.InternDocumentRepository;
 import com.daf360.rh.repository.InternRepository;
 import com.daf360.rh.repository.InternshipHistoryRepository;
@@ -37,25 +38,25 @@ public class InternMapper {
 
     public InternshipDto internship(Internship s, LocalDate today, Map<Long, String> users,
                                     Map<Long, String> lists, Map<Long, String> depts) {
-        return new InternshipDto(s.getId(), s.getInternId(), s.getReference(), s.getTypeValueId(), lists.get(s.getTypeValueId()),
-                s.getSubject(), s.getDepartmentId(), depts.get(s.getDepartmentId()), s.getSupervisorUserId(),
-                users.get(s.getSupervisorUserId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(), s.effectiveEndDate(),
+        return new InternshipDto(s.getId(), s.getInternId(), s.getReference(), s.getTypeValueId(), get(lists, s.getTypeValueId()),
+                s.getSubject(), s.getDepartmentId(), get(depts, s.getDepartmentId()), s.getSupervisorUserId(),
+                get(users, s.getSupervisorUserId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(), s.effectiveEndDate(),
                 s.getStipendAmount(), s.getStipendCurrency(), s.getComment(),
                 InternshipStatusCalculator.of(s, today), s.getManualStatus(), s.getManualStatusReason(),
-                users.get(s.getManualStatusBy()), s.getManualStatusAt(),
-                Boolean.TRUE.equals(s.getClosed()), users.get(s.getClosedBy()), s.getClosedAt(),
-                s.getHrAppraisal(), users.get(s.getHrAppraisalBy()), s.getHrAppraisalAt(),
-                s.getSupervisorAppraisal(), users.get(s.getSupervisorAppraisalBy()), s.getSupervisorAppraisalAt(),
-                users.get(s.getCreatedBy()), s.getCreatedAt());
+                get(users, s.getManualStatusBy()), s.getManualStatusAt(),
+                Boolean.TRUE.equals(s.getClosed()), get(users, s.getClosedBy()), s.getClosedAt(),
+                s.getHrAppraisal(), get(users, s.getHrAppraisalBy()), s.getHrAppraisalAt(),
+                s.getSupervisorAppraisal(), get(users, s.getSupervisorAppraisalBy()), s.getSupervisorAppraisalAt(),
+                get(users, s.getCreatedBy()), s.getCreatedAt());
     }
 
     public InternDocumentDto document(InternDocument d, Intern i, Map<Long, String> refs,
                                       Map<Long, String> lists, Map<Long, String> users) {
         return new InternDocumentDto(d.getId(), d.getInternId(), i == null ? null : i.getMatricule(),
                 i == null ? null : i.fullName(), d.getInternshipId(),
-                d.getInternshipId() == null ? null : refs.get(d.getInternshipId()), d.getTypeValueId(),
-                lists.get(d.getTypeValueId()), d.getFileName(), d.getContentType(),
-                d.getSizeBytes() == null ? 0L : d.getSizeBytes(), users.get(d.getUploadedBy()), d.getUploadedAt());
+                d.getInternshipId() == null ? null : get(refs, d.getInternshipId()), d.getTypeValueId(),
+                get(lists, d.getTypeValueId()), d.getFileName(), d.getContentType(),
+                d.getSizeBytes() == null ? 0L : d.getSizeBytes(), get(users, d.getUploadedBy()), d.getUploadedAt());
     }
 
     /** Dossier complet : identité, académique, stages (le plus récent d'abord), documents, historique. */
@@ -90,16 +91,55 @@ public class InternMapper {
         List<InternshipDto> internships = stages.stream().map(s -> internship(s, today, users, lists, depts)).toList();
         List<InternDocumentDto> documents = docs.stream().map(d -> document(d, i, refs, lists, users)).toList();
         List<InternHistoryEntryDto> entries = history.stream().map(h -> new InternHistoryEntryDto(h.getId(),
-                h.getInternshipId(), h.getInternshipId() == null ? null : refs.get(h.getInternshipId()), h.getEvent(),
-                h.getDetails(), h.getActorUserId(), users.get(h.getActorUserId()), h.getCreatedAt())).toList();
+                h.getInternshipId(), h.getInternshipId() == null ? null : get(refs, h.getInternshipId()), h.getEvent(),
+                h.getDetails(), h.getActorUserId(), get(users, h.getActorUserId()), h.getCreatedAt())).toList();
 
-        String schoolName = i.getSchoolValueId() != null ? lists.get(i.getSchoolValueId()) : i.getSchoolLabel();
-        return new InternDossierDto(i.getId(), i.getMatricule(), i.getPaysId(), pays.get(i.getPaysId()), currency.of(i.getPaysId()),
+        String schoolName = i.getSchoolValueId() != null ? get(lists, i.getSchoolValueId()) : i.getSchoolLabel();
+        return new InternDossierDto(i.getId(), i.getMatricule(), i.getPaysId(), get(pays, i.getPaysId()), currency.of(i.getPaysId()),
                 i.getLastName(), i.getFirstName(), i.getPhone(), i.getEmail(), i.getIdNumber(), i.getBirthDate(),
                 i.getAddress(), i.getSchoolValueId(), i.getSchoolLabel(), schoolName, i.getSpecialty(),
-                i.getStudyLevelValueId(), lists.get(i.getStudyLevelValueId()), i.getAcademicYear(),
-                Boolean.TRUE.equals(i.getArchived()), i.getArchivedAt(), users.get(i.getArchivedBy()),
-                users.get(i.getCreatedBy()), i.getCreatedAt(), users.get(i.getUpdatedBy()), i.getUpdatedAt(),
+                i.getStudyLevelValueId(), get(lists, i.getStudyLevelValueId()), i.getAcademicYear(),
+                Boolean.TRUE.equals(i.getArchived()), i.getArchivedAt(), get(users, i.getArchivedBy()),
+                get(users, i.getCreatedBy()), i.getCreatedAt(), get(users, i.getUpdatedBy()), i.getUpdatedAt(),
                 internships, documents, entries);
     }
+
+    /**
+     * Self-Service encadrant : stagiaires chargés en lot, libellés en lots, statut Java avec la date du
+     * jour du pays de chaque stagiaire. Appréciation modifiable tant que le dossier n'est pas archivé.
+     */
+    public List<MyInternDto> myInterns(List<Internship> list) {
+        if (list == null || list.isEmpty()) return List.of();
+        Map<Long, Intern> interns = internRepo.findAllById(list.stream().map(Internship::getInternId).distinct().toList())
+                .stream().collect(Collectors.toMap(Intern::getId, x -> x, (a, b) -> a));
+        Set<Long> valueIds = new HashSet<>(), deptIds = new HashSet<>();
+        for (Internship s : list) {
+            valueIds.add(s.getTypeValueId());
+            deptIds.add(s.getDepartmentId());
+            Intern i = interns.get(s.getInternId());
+            if (i != null) { valueIds.add(i.getSchoolValueId()); valueIds.add(i.getStudyLevelValueId()); }
+        }
+        valueIds.remove(null);
+        deptIds.remove(null);
+        Map<Long, String> lists = lookups.listLabels(valueIds);
+        Map<Long, String> depts = lookups.departmentLabels(deptIds);
+        Map<Long, LocalDate> todays = new HashMap<>();
+        List<MyInternDto> out = new ArrayList<>();
+        for (Internship s : list) {
+            Intern i = interns.get(s.getInternId());
+            if (i == null) continue;
+            LocalDate today = todays.computeIfAbsent(i.getPaysId() == null ? -1L : i.getPaysId(), k -> clock.today(i.getPaysId()));
+            boolean archived = Boolean.TRUE.equals(i.getArchived());
+            out.add(new MyInternDto(s.getId(), s.getReference(), i.getId(), i.fullName(), i.getMatricule(),
+                    i.getSchoolValueId() != null ? get(lists, i.getSchoolValueId()) : i.getSchoolLabel(), i.getSpecialty(),
+                    get(lists, i.getStudyLevelValueId()), get(lists, s.getTypeValueId()), s.getSubject(),
+                    get(depts, s.getDepartmentId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(),
+                    InternshipStatusCalculator.of(s, today), s.getSupervisorAppraisal(), s.getSupervisorAppraisalAt(),
+                    archived, !archived));
+        }
+        return out;
+    }
+
+    /** Null-safe label lookup (an absent id has no label; immutable maps refuse a null key). */
+    private static <V> V get(Map<Long, V> map, Long id) { return id == null || map == null ? null : map.get(id); }
 }
