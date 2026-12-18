@@ -4,6 +4,7 @@ import com.daf360.rh.domain.Intern;
 import com.daf360.rh.domain.InternDocument;
 import com.daf360.rh.domain.Internship;
 import com.daf360.rh.domain.InternshipHistory;
+import com.daf360.rh.domain.enums.InternshipManualStatus;
 import com.daf360.rh.dto.internship.InternDocumentDto;
 import com.daf360.rh.dto.internship.InternDossierDto;
 import com.daf360.rh.dto.internship.InternHistoryEntryDto;
@@ -135,7 +136,7 @@ public class InternMapper {
                     get(lists, i.getStudyLevelValueId()), get(lists, s.getTypeValueId()), s.getSubject(),
                     get(depts, s.getDepartmentId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(),
                     InternshipStatusCalculator.of(s, today), s.getSupervisorAppraisal(), s.getSupervisorAppraisalAt(),
-                    archived, !archived));
+                    archived, !archived && s.getManualStatus() != InternshipManualStatus.CANCELLED));
         }
         return out;
     }

@@ -39,7 +39,8 @@ class InternRulesTest {
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     TenantService tenantService = mock(TenantService.class);
     InternshipCurrency currency = mock(InternshipCurrency.class);
-    InternRules rules = new InternRules(listTypeRepo, listValueRepo, departmentRepo, jdbc, tenantService, currency);
+    InternshipClock clock = mock(InternshipClock.class);
+    InternRules rules = new InternRules(listTypeRepo, listValueRepo, departmentRepo, jdbc, tenantService, currency, clock);
 
     @BeforeEach void setUp() {
         type("SCHOOL", SCHOOL_T);
@@ -53,9 +54,11 @@ class InternRulesTest {
         dept(6L, EG, true);
         dept(7L, TN, false);
         when(tenantService.getPaysScope()).thenReturn(new PaysScopeContext.Scope(false, Set.of(TN)));
-        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(20L))).thenReturn(1);
-        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(21L))).thenReturn(1);
-        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(99L))).thenReturn(0);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(20L), eq(TN))).thenReturn(1);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(20L), eq(999L))).thenReturn(1);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(21L), eq(TN))).thenReturn(1);
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(99L), eq(TN))).thenReturn(0);
+        when(clock.today(any())).thenReturn(LocalDate.now());
         when(currency.of(TN)).thenReturn("TND");
     }
 
@@ -209,13 +212,28 @@ class InternRulesTest {
         Internship existing = existing();
         existing.setSupervisorUserId(99L);   // devenu inactif depuis
         rules.applyInternship(existing, stage(30L, 5L, 99L, existing.getStartDate(), existing.getEndDate(), null), TN);
-        verify(jdbc, never()).queryForObject(anyString(), eq(Integer.class), eq(99L));
+        verify(jdbc, never()).queryForObject(anyString(), eq(Integer.class), eq(99L), any());
     }
 
     @Test void supervisor_query_isScopedToTheCallerCountries() {
         rules.applyInternship(new Internship(), stage(), TN);
         verify(jdbc).queryForObject(argThat((String sql) -> sql.contains("u.isActive = 1") && sql.contains("u.is_employee = 1")
-                && sql.contains("u.pays_id IN (179)")), eq(Integer.class), eq(20L));
+                && sql.contains("u.pays_id = ?") && sql.contains("u.pays_id IN (179)")), eq(Integer.class), eq(20L), eq(TN));
+    }
+
+    @Test void supervisor_fromAnotherCountry_isRefused() {
+        // 30 = active employee of EG (in the caller's scope, but not the intern's country)
+        when(jdbc.queryForObject(anyString(), eq(Integer.class), eq(30L), eq(TN))).thenReturn(0);
+        LocalDate s = LocalDate.of(2026, 7, 1), e = LocalDate.of(2026, 8, 1);
+        fails(() -> rules.applyInternship(new Internship(), stage(30L, 5L, 30L, s, e, null), TN),
+                ErrorCode.INTERN_SUPERVISOR_INVALID, "du pays du stagiaire");
+    }
+
+    @Test void birthDate_isCheckedAgainstTheCountryToday() {
+        when(clock.today(TN)).thenReturn(LocalDate.of(2003, 5, 1));
+        fails(() -> rules.applyIdentity(Intern.builder().paysId(TN).build(), identity()), ErrorCode.INTERN_INVALID, "Date de naissance invalide");
+        when(clock.today(TN)).thenReturn(LocalDate.of(2003, 5, 2));
+        assertThatCode(() -> rules.applyIdentity(Intern.builder().paysId(TN).build(), identity())).doesNotThrowAnyException();
     }
 
     // ── 9 type désactivé ──

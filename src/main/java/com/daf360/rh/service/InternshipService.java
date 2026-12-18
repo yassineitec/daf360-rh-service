@@ -60,7 +60,11 @@ public class InternshipService {
             throw new AppException(ErrorCode.INTERN_INVALID, "Les trois blocs (personnel, académique, stage) sont obligatoires");
         }
         Long paysId = req.intern().paysId() != null ? req.intern().paysId() : TenantContext.get();
-        if (paysId == null || !tenantService.allows(paysId)) {
+        if (paysId == null) {
+            throw new AppException(ErrorCode.INTERN_INVALID,
+                    "Pays du stagiaire obligatoire : aucun pays par défaut n'est associé à votre compte");
+        }
+        if (!tenantService.allows(paysId)) {
             throw new AppException(ErrorCode.FORBIDDEN, "Ce pays est hors de votre périmètre");
         }
         int year = clock.today(paysId).getYear();
@@ -111,7 +115,7 @@ public class InternshipService {
     public InternDossierDto updateInternship(Long internshipId, InternshipRequest req, Long callerId) {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
         List<String> changes = rules.applyInternship(c.s(), req, c.intern().getPaysId());
-        if (c.s().getManualStatus() != InternshipManualStatus.CANCELLED) assertNoOverlap(c.s(), c.s().getId());
+        assertNoOverlap(c.s(), c.s().getId());
         if (!changes.isEmpty()) {
             touch(c.s(), callerId);
             history.write(c.intern().getId(), c.s().getId(), InternshipEvent.UPDATED, withNames(changes), callerId);
@@ -140,8 +144,8 @@ public class InternshipService {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
         InternshipManualStatus previous = c.s().getManualStatus();
         if (previous == null) throw transition("reprendre", c.status());
-        if (previous == InternshipManualStatus.CANCELLED) assertNoOverlap(c.s(), c.s().getId());
         c.s().setManualStatus(null);
+        if (previous == InternshipManualStatus.CANCELLED) assertNoOverlap(c.s(), c.s().getId());
         c.s().setManualStatusReason(null);
         c.s().setManualStatusBy(null);
         c.s().setManualStatusAt(null);
@@ -169,6 +173,8 @@ public class InternshipService {
         c.s().setClosed(false);
         c.s().setClosedBy(null);
         c.s().setClosedAt(null);
+        // Rouvert, le stage bloque de nouveau toute sa période prévue (décision 7).
+        assertNoOverlap(c.s(), c.s().getId());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.REOPENED, "Clôture annulée", callerId);
         return mapper.dossier(c.intern().getId());
@@ -184,7 +190,7 @@ public class InternshipService {
         if (Objects.equals(date, c.s().getActualEndDate())) return mapper.dossier(c.intern().getId());
         c.s().setActualEndDate(date);
         // Une fin repoussée ne doit pas faire chevaucher un autre stage (décision 7).
-        if (c.s().getManualStatus() != InternshipManualStatus.CANCELLED) assertNoOverlap(c.s(), c.s().getId());
+        assertNoOverlap(c.s(), c.s().getId());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.END_DATE_SET,
                 date == null ? "Date effective de fin effacée" : "Date effective de fin : " + date.format(DATE_FR), callerId);
@@ -239,13 +245,24 @@ public class InternshipService {
         return mapper.dossier(internId);
     }
 
-    /** Collaborateurs actifs du périmètre (même requête que MissionService.eligibleEmployees, appelant inclus). */
+    /**
+     * Collaborateurs actifs (même requête que MissionService.eligibleEmployees, appelant inclus).
+     * {@code paysId} donné (formulaire de stage) : ceux du pays du stagiaire, seuls éligibles comme
+     * encadrant (InternRules) ; un pays hors périmètre ne renvoie rien. Sans pays (filtre « Encadrant »
+     * de la liste) : tout le périmètre.
+     */
     @Transactional(readOnly = true)
-    public List<SupervisorOptionDto> supervisors() {
+    public List<SupervisorOptionDto> supervisors(Long paysId) {
+        String filter;
+        if (paysId != null) {
+            if (!tenantService.allows(paysId)) return List.of();
+            filter = " AND u.pays_id = " + paysId;   // Long only
+        } else {
+            filter = HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id");
+        }
         return jdbc.query("""
                 SELECT u.id, u.fullName, COALESCE(u.email, u.username) AS email, u.pays_id
-                FROM Users u WHERE u.isActive = 1 AND u.is_employee = 1""" +
-                HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id") + " ORDER BY u.fullName",
+                FROM Users u WHERE u.isActive = 1 AND u.is_employee = 1""" + filter + " ORDER BY u.fullName",
                 (rs, n) -> new SupervisorOptionDto(rs.getLong("id"), rs.getString("fullName"),
                         rs.getString("email"), rs.getObject("pays_id", Long.class)));
     }
@@ -272,8 +289,9 @@ public class InternshipService {
      * d'abord — pas d'interblocage), périmètre, droit, dossier non archivé.
      */
     private Ctx lockForWrite(Long internshipId, String code) {
-        Long internId = internshipRepo.findById(internshipId).map(Internship::getInternId)
-                .orElseThrow(() -> internshipNotFound(internshipId));
+        // Scalar read: the internship is loaded for the first time by findByIdForUpdate below, so the locked
+        // instance is fresh (an earlier unlocked findById would be handed back as-is, i.e. stale).
+        Long internId = internshipRepo.findInternIdById(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
         Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> internshipNotFound(internshipId));
         if (!access.inScope(intern.getPaysId())) throw internshipNotFound(internshipId);
         Internship s = internshipRepo.findByIdForUpdate(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
@@ -293,12 +311,13 @@ public class InternshipService {
     }
 
     private void assertNoOverlap(Internship s, Long excludeId) {
-        if (s.getStartDate() == null || s.effectiveEndDate() == null) return;
-        List<Internship> clashes = internshipRepo.findOverlapping(s.getInternId(), s.getStartDate(), s.effectiveEndDate(), excludeId);
+        if (s.getStartDate() == null || s.blockingEndDate() == null) return;
+        if (s.getManualStatus() == InternshipManualStatus.CANCELLED) return;   // un stage annulé ne bloque rien
+        List<Internship> clashes = internshipRepo.findOverlapping(s.getInternId(), s.getStartDate(), s.blockingEndDate(), excludeId);
         if (clashes != null && !clashes.isEmpty()) {
             Internship o = clashes.get(0);
             throw new AppException(ErrorCode.INTERNSHIP_OVERLAP, "Ce stagiaire a déjà le stage " + o.getReference()
-                    + " du " + o.getStartDate().format(DATE_FR) + " au " + o.effectiveEndDate().format(DATE_FR));
+                    + " du " + o.getStartDate().format(DATE_FR) + " au " + o.blockingEndDate().format(DATE_FR));
         }
     }
 

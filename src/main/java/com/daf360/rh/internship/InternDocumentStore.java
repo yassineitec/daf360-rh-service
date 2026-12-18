@@ -132,9 +132,29 @@ public class InternDocumentStore {
             case "png" -> startsWith(b, 0x89, 0x50, 0x4E, 0x47);                          // .PNG
             case "jpg", "jpeg" -> startsWith(b, 0xFF, 0xD8, 0xFF);
             case "doc" -> startsWith(b, 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1);  // OLE2
-            case "docx" -> startsWith(b, 0x50, 0x4B, 0x03, 0x04);                         // ZIP
+            case "docx" -> startsWith(b, 0x50, 0x4B, 0x03, 0x04) && isWordPackage(b);   // ZIP + word/
             default -> false;
         };
+    }
+
+    /** Max entries read before giving up — a real .docx has a few dozen. */
+    static final int MAX_ZIP_ENTRIES = 2000;
+
+    /**
+     * A .docx is an OOXML zip: it must contain a {@code word/} part (word/document.xml…). Any other zip
+     * renamed .docx (archive, .xlsx, .pptx…) is refused. Entry names only; nothing is extracted.
+     */
+    static boolean isWordPackage(byte[] b) {
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(b))) {
+            java.util.zip.ZipEntry e;
+            int n = 0;
+            while ((e = zip.getNextEntry()) != null && n++ < MAX_ZIP_ENTRIES) {
+                if (e.getName().startsWith("word/")) return true;
+            }
+            return false;
+        } catch (IOException | IllegalArgumentException e) {
+            return false;
+        }
     }
 
     private static boolean startsWith(byte[] b, int... prefix) {

@@ -149,6 +149,8 @@ class InternDocumentServiceTest {
         InternDocument d = InternDocument.builder().id(id).internId(internId).typeValueId(40L).fileName("cv.pdf")
                 .contentType("application/pdf").sizeBytes(4L).storagePath("interns/" + internId + "/u.pdf").deleted(deleted).build();
         when(docRepo.findById(id)).thenReturn(Optional.of(d));
+        when(docRepo.findInternIdById(id)).thenReturn(Optional.of(internId));
+        when(docRepo.findByIdForUpdate(id)).thenReturn(Optional.of(d));
         return d;
     }
 
@@ -162,7 +164,7 @@ class InternDocumentServiceTest {
         as("RH_DELETE_INTERN_DOCUMENTS");
         doc(901L, 5L, true);
         fails(() -> service.delete(901L, ME), ErrorCode.INTERN_DOCUMENT_NOT_FOUND);
-        when(docRepo.findById(902L)).thenReturn(Optional.empty());
+        when(docRepo.findInternIdById(902L)).thenReturn(Optional.empty());
         fails(() -> service.delete(902L, ME), ErrorCode.INTERN_DOCUMENT_NOT_FOUND);
     }
 
@@ -210,5 +212,19 @@ class InternDocumentServiceTest {
         as("RH_VIEW_MISSIONS");
         doc(907L, 5L, false);
         fails(() -> service.download(907L), ErrorCode.FORBIDDEN);
+    }
+
+    @Test void delete_concurrentlyDeleted_isSeenUnderTheLock_noSecondEvent() {
+        as("RH_DELETE_INTERN_DOCUMENTS");
+        doc(910L, 5L, false);
+        InternDocument lockedView = InternDocument.builder().id(910L).internId(5L).typeValueId(40L).fileName("cv.pdf")
+                .storagePath("interns/5/u.pdf").deleted(true).build();
+        when(docRepo.findByIdForUpdate(910L)).thenReturn(Optional.of(lockedView));
+        fails(() -> service.delete(910L, ME), ErrorCode.INTERN_DOCUMENT_NOT_FOUND);
+        verify(historyRepo, never()).save(any());
+        verify(store, never()).delete(any());
+        org.mockito.InOrder order = inOrder(internRepo, docRepo);
+        order.verify(internRepo).findByIdForUpdate(5L);
+        order.verify(docRepo).findByIdForUpdate(910L);
     }
 }

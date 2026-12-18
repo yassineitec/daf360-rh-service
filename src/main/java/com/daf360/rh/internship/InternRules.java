@@ -48,6 +48,7 @@ public class InternRules {
     private final JdbcTemplate jdbc;
     private final TenantService tenantService;
     private final InternshipCurrency currency;
+    private final InternshipClock clock;
 
     /** Blocs A + B. Le pays n'est pas modifié ici (fixé à la création). */
     public List<String> applyIdentity(Intern target, InternIdentityRequest r) {
@@ -60,7 +61,9 @@ public class InternRules {
         if (!EMAIL.matcher(email).matches()) throw invalid("Email invalide");
         set(changes, "Email", target.getEmail(), email, target::setEmail);
         set(changes, "CIN / Passeport", target.getIdNumber(), optional(r.idNumber(), "CIN / Passeport", 50), target::setIdNumber);
-        if (r.birthDate() != null && !r.birthDate().isBefore(LocalDate.now())) throw invalid("Date de naissance invalide");
+        if (r.birthDate() != null && !r.birthDate().isBefore(clock.today(target.getPaysId()))) {
+            throw invalid("Date de naissance invalide");
+        }
         set(changes, "Date de naissance", target.getBirthDate(), r.birthDate(), target::setBirthDate);
         set(changes, "Adresse", target.getAddress(), optional(r.address(), "Adresse", 500), target::setAddress);
         // Établissement : une valeur de la liste SCHOOL, sinon une saisie libre.
@@ -107,7 +110,7 @@ public class InternRules {
         }
         if (r.supervisorUserId() == null) throw invalid("Encadrant obligatoire");     // RG4
         if (!Objects.equals(r.supervisorUserId(), target.getSupervisorUserId())) {
-            assertActiveEmployee(r.supervisorUserId());
+            assertActiveEmployee(r.supervisorUserId(), paysId);
             setRef(changes, "Encadrant", target.getSupervisorUserId(), r.supervisorUserId(), target::setSupervisorUserId);
         }
         if (r.startDate() == null || r.endDate() == null) {
@@ -157,13 +160,17 @@ public class InternRules {
         return t;
     }
 
-    /** Collaborateur actif d'un pays du périmètre — même règle que MissionService.eligibleEmployees. */
-    void assertActiveEmployee(Long userId) {
-        Integer n = jdbc.queryForObject("SELECT COUNT(*) FROM Users u WHERE u.id = ? AND u.isActive = 1 AND u.is_employee = 1"
-                + HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id"), Integer.class, userId);
+    /**
+     * Collaborateur actif DU PAYS DU STAGIAIRE (départements et encadrement sont par pays) et dans le
+     * périmètre de l'appelant — même socle que MissionService.eligibleEmployees.
+     */
+    void assertActiveEmployee(Long userId, Long paysId) {
+        Integer n = paysId == null ? Integer.valueOf(0) : jdbc.queryForObject(
+                "SELECT COUNT(*) FROM Users u WHERE u.id = ? AND u.isActive = 1 AND u.is_employee = 1 AND u.pays_id = ?"
+                + HistorySupport.paysFilter(tenantService.getPaysScope(), "u.pays_id"), Integer.class, userId, paysId);
         if (n == null || n == 0) {
             throw new AppException(ErrorCode.INTERN_SUPERVISOR_INVALID,
-                    "L'encadrant doit être un collaborateur actif de votre périmètre pays");
+                    "L'encadrant doit être un collaborateur actif du pays du stagiaire");
         }
     }
 

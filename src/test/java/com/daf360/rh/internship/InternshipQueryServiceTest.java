@@ -234,4 +234,16 @@ class InternshipQueryServiceTest {
         fails(() -> service.documents(new DocumentFilter(null, null, null, null, null)), ErrorCode.FORBIDDEN, "non autorisée");
         verifyNoInteractions(jdbc);
     }
+
+    @Test void noReadableCountry_returnsNothing_withoutEmptyIn() {
+        when(tenantService.resolvePaysList(any())).thenReturn(List.of());
+        assertThat(service.list(filter())).isEmpty();
+        assertThat(service.planning(new PlanningFilter(null, null, null, null, null, null, false, null))).isEmpty();
+        assertThat(service.documents(new DocumentFilter(null, null, null, null, null))).isEmpty();
+        DashboardDto d = service.dashboard(null);
+        assertThat(d.total()).isZero();
+        assertThat(d.byStatus()).containsOnlyKeys(InternshipStatus.values());
+        assertThat(d.upcomingDays()).isEqualTo(20);
+        verifyNoInteractions(jdbc);
+    }
 }

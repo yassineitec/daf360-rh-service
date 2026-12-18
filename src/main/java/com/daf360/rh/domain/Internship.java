@@ -119,4 +119,15 @@ public class Internship {
 
     /** Date de fin qui compte pour le statut et les indicateurs (§4.5) : effective si saisie, sinon prévue. */
     public LocalDate effectiveEndDate() { return actualEndDate != null ? actualEndDate : endDate; }
+
+    /**
+     * Fin qui compte pour le chevauchement (décision 7) : date effective si saisie ; sinon, pour un stage
+     * clôturé, le jour de la clôture (un stage terminé plus tôt ne bloque pas le reste de sa période
+     * prévue) ; sinon la fin prévue. Même règle que InternshipRepository.findOverlapping.
+     */
+    public LocalDate blockingEndDate() {
+        if (actualEndDate != null) return actualEndDate;
+        if (Boolean.TRUE.equals(closed) && closedAt != null) return closedAt.toLocalDate();
+        return endDate;
+    }
 }

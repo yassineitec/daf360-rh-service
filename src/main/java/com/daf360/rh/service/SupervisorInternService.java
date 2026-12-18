@@ -3,6 +3,7 @@ package com.daf360.rh.service;
 import com.daf360.rh.domain.Intern;
 import com.daf360.rh.domain.Internship;
 import com.daf360.rh.domain.enums.InternshipEvent;
+import com.daf360.rh.domain.enums.InternshipManualStatus;
 import com.daf360.rh.dto.internship.MyInternDto;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
@@ -49,12 +50,18 @@ public class SupervisorInternService {
     }
 
     public MyInternDto saveAppraisal(Long internshipId, String text, Long callerId) {
+        // Même ordre que les écritures RH : stagiaire verrouillé, puis stage verrouillé (chargé ici pour la
+        // première fois : instance fraîche). Archivage et annulation sont relus sous verrou.
+        Long internId = internshipRepo.findInternIdById(internshipId).orElseThrow(() -> notFound(internshipId));
+        Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> notFound(internshipId));
         Internship s = internshipRepo.findByIdForUpdate(internshipId)
                 .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId))
                 .orElseThrow(() -> notFound(internshipId));
-        Intern intern = internRepo.findById(s.getInternId()).orElseThrow(() -> notFound(internshipId));
         if (Boolean.TRUE.equals(intern.getArchived())) {
             throw new AppException(ErrorCode.INTERN_ARCHIVED, "Dossier archivé : l'appréciation n'est plus modifiable");
+        }
+        if (s.getManualStatus() == InternshipManualStatus.CANCELLED) {
+            throw new AppException(ErrorCode.INTERNSHIP_INVALID_TRANSITION, "Stage annulé : l'appréciation n'est plus modifiable");
         }
         String t = InternRules.appraisal(text);
         s.setSupervisorAppraisal(t);

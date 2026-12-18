@@ -61,6 +61,10 @@ class SupervisorInternServiceTest {
         when(internshipRepo.findById(50L)).thenReturn(Optional.of(mine));
         when(internshipRepo.findByIdForUpdate(50L)).thenReturn(Optional.of(mine));
         when(internshipRepo.findByIdForUpdate(70L)).thenReturn(Optional.of(archivedOne));
+        when(internshipRepo.findInternIdById(50L)).thenReturn(Optional.of(5L));
+        when(internshipRepo.findInternIdById(70L)).thenReturn(Optional.of(7L));
+        when(internRepo.findByIdForUpdate(5L)).thenReturn(Optional.of(intern));
+        when(internRepo.findByIdForUpdate(7L)).thenReturn(Optional.of(archivedIntern));
         when(internshipRepo.findBySupervisorUserIdOrderByStartDateDescIdDesc(SUP)).thenReturn(List.of(mine, archivedOne));
         when(lookups.listLabels(any())).thenReturn(Map.of(30L, "PFE", 2L, "Licence 2"));
         when(lookups.departmentLabels(any())).thenReturn(Map.of(4L, "IT"));
@@ -129,5 +133,22 @@ class SupervisorInternServiceTest {
 
     @Test void saveAppraisal_tooLong_isInvalid() {
         fails(() -> service.saveAppraisal(50L, "x".repeat(5000), SUP), ErrorCode.INTERN_INVALID);
+    }
+
+    @Test void saveAppraisal_locksInternThenInternship() {
+        service.saveAppraisal(50L, "ok", SUP);
+        org.mockito.InOrder order = inOrder(internRepo, internshipRepo);
+        order.verify(internRepo).findByIdForUpdate(5L);
+        order.verify(internshipRepo).findByIdForUpdate(50L);
+        verify(internshipRepo, never()).findById(any());
+        verify(internRepo, never()).findById(any());
+    }
+
+    @Test void saveAppraisal_cancelledInternship_isRefused() {
+        mine.setManualStatus(com.daf360.rh.domain.enums.InternshipManualStatus.CANCELLED);
+        assertThatThrownBy(() -> service.saveAppraisal(50L, "x", SUP)).isInstanceOf(AppException.class)
+                .hasMessageContaining("Stage annulé").extracting("errorCode").isEqualTo(ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+        verify(internshipRepo, never()).save(any());
+        assertThat(service.list(SUP).get(0).appraisalEditable()).isFalse();
     }
 }

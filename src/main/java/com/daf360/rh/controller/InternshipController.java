@@ -157,7 +157,7 @@ public class InternshipController {
     public DashboardDto dashboard(@RequestParam(required = false) List<Long> paysId) { return queries.dashboard(paysId); }
 
     @GetMapping("/supervisors") @PreAuthorize(READ)
-    public List<SupervisorOptionDto> supervisors() { return service.supervisors(); }
+    public List<SupervisorOptionDto> supervisors(@RequestParam(required = false) Long paysId) { return service.supervisors(paysId); }
 
     @GetMapping("/pays-options") @PreAuthorize(MANAGE)
     public List<PaysOptionDto> paysOptions() { return service.paysOptions(); }

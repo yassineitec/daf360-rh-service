@@ -88,7 +88,7 @@ class InternshipServiceTest {
         stage = Internship.builder().id(50L).internId(5L).reference("ST-2026-0001")
                 .startDate(LocalDate.of(2026, 12, 1)).endDate(LocalDate.of(2027, 1, 31)).closed(false).supervisorUserId(20L).build();
         when(internshipRepo.findByIdForUpdate(50L)).thenReturn(Optional.of(stage));
-        when(internshipRepo.findById(50L)).thenReturn(Optional.of(stage));
+        when(internshipRepo.findInternIdById(50L)).thenReturn(Optional.of(5L));
     }
 
     @AfterEach void tearDown() { SecurityContextHolder.clearContext(); TenantContext.clear(); }
@@ -230,7 +230,7 @@ class InternshipServiceTest {
     @Test void updateInternship_otherCountry_is404() {
         Internship eg = Internship.builder().id(60L).internId(6L).startDate(TODAY).endDate(TODAY.plusDays(30)).closed(false).build();
         when(internshipRepo.findByIdForUpdate(60L)).thenReturn(Optional.of(eg));
-        when(internshipRepo.findById(60L)).thenReturn(Optional.of(eg));
+        when(internshipRepo.findInternIdById(60L)).thenReturn(Optional.of(6L));
         fails(() -> service.updateInternship(60L, req(TODAY, TODAY.plusDays(30)), ME), ErrorCode.INTERNSHIP_NOT_FOUND);
     }
 
@@ -384,5 +384,83 @@ class InternshipServiceTest {
         fails(() -> service.dossier(6L), ErrorCode.INTERN_NOT_FOUND);
         as("RH_VIEW_MISSIONS");
         fails(() -> service.dossier(5L), ErrorCode.FORBIDDEN);
+    }
+
+    // ── review fixes ──
+    @Test void writes_lockTheFreshInstance_neverAStaleUnlockedOne() {
+        Internship stale = Internship.builder().id(50L).internId(5L).reference("ST-2026-0001")
+                .startDate(stage.getStartDate()).endDate(stage.getEndDate()).closed(false)
+                .supervisorAppraisal("ancienne").build();
+        stage.setSupervisorAppraisal("saisie entre-temps par l'encadrant");
+        when(internshipRepo.findById(50L)).thenReturn(Optional.of(stale));
+        service.setHrAppraisal(50L, "RH", ME);
+        verify(internshipRepo, never()).findById(any());
+        verify(internshipRepo).save(stage);
+        verify(internshipRepo, never()).save(stale);
+        assertThat(stage.getSupervisorAppraisal()).isEqualTo("saisie entre-temps par l'encadrant");
+        org.mockito.InOrder order = inOrder(internRepo, internshipRepo);
+        order.verify(internRepo).findByIdForUpdate(5L);
+        order.verify(internshipRepo).findByIdForUpdate(50L);
+    }
+
+    @Test void create_withoutAnyCountry_saysTheCountryIsMissing() {
+        fails(() -> service.create(new CreateInternRequest(identity(null), req(LocalDate.of(2027, 2, 1), LocalDate.of(2027, 3, 1))), ME),
+                ErrorCode.INTERN_INVALID, "Pays du stagiaire obligatoire");
+    }
+
+    @Test void blockingEnd_closedEarly_isTheClosingDay() {
+        Internship s = Internship.builder().startDate(LocalDate.of(2026, 12, 1)).endDate(LocalDate.of(2027, 1, 31)).closed(true)
+                .closedAt(java.time.OffsetDateTime.parse("2026-12-10T15:00:00+01:00")).build();
+        assertThat(s.blockingEndDate()).isEqualTo(LocalDate.of(2026, 12, 10));
+        s.setActualEndDate(LocalDate.of(2026, 12, 12));
+        assertThat(s.blockingEndDate()).isEqualTo(LocalDate.of(2026, 12, 12));
+        s.setActualEndDate(null);
+        s.setClosed(false);
+        assertThat(s.blockingEndDate()).isEqualTo(LocalDate.of(2027, 1, 31));
+    }
+
+    @Test void overlapSql_closedUsesClosingDay_cancelledIgnored() {
+        assertThat(InternshipRepository.OVERLAP_SQL)
+                .contains("COALESCE(s.actual_end_date,")
+                .contains("CASE WHEN s.closed = 1 AND s.closed_at IS NOT NULL THEN CAST(s.closed_at AS date) END")
+                .contains("s.end_date) >= :from")
+                .contains("s.manual_status <> 'CANCELLED'");
+    }
+
+    @Test void overlapCheck_ofAClosedInternship_usesItsClosingDay() {
+        stage.setClosed(true);
+        stage.setClosedAt(java.time.OffsetDateTime.parse("2026-12-10T09:00:00Z"));
+        service.updateInternship(50L, req(stage.getStartDate(), stage.getEndDate()), ME);
+        verify(internshipRepo).findOverlapping(5L, LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 10), 50L);
+    }
+
+    @Test void reopen_overlappingAnotherInternship_is409() {
+        stage.setClosed(true);
+        stage.setClosedAt(java.time.OffsetDateTime.parse("2026-12-10T09:00:00Z"));
+        when(internshipRepo.findOverlapping(eq(5L), any(), eq(LocalDate.of(2027, 1, 31)), eq(50L))).thenReturn(List.of(
+                Internship.builder().id(51L).reference("ST-2026-0009").startDate(LocalDate.of(2027, 1, 5))
+                        .endDate(LocalDate.of(2027, 3, 1)).closed(false).build()));
+        fails(() -> service.reopen(50L, ME), ErrorCode.INTERNSHIP_OVERLAP, "ST-2026-0009");
+    }
+
+    @Test void cancelled_neverBlocks_andResumeChecksOverlap() {
+        stage.setManualStatus(InternshipManualStatus.CANCELLED);
+        stage.setManualStatusReason("r");
+        service.setActualEndDate(50L, LocalDate.of(2026, 12, 20), ME);
+        verify(internshipRepo, never()).findOverlapping(any(), any(), any(), any());
+        when(internshipRepo.findOverlapping(eq(5L), any(), any(), eq(50L))).thenReturn(List.of(
+                Internship.builder().id(51L).reference("ST-2026-0009").startDate(LocalDate.of(2026, 12, 15))
+                        .endDate(LocalDate.of(2027, 3, 1)).closed(false).build()));
+        fails(() -> service.resume(50L, ME), ErrorCode.INTERNSHIP_OVERLAP);
+    }
+
+    @Test void supervisors_ofTheInternCountry() {
+        when(tenantService.getPaysScope()).thenReturn(new com.daf360.rh.security.PaysScopeContext.Scope(false, java.util.Set.of(TN, 70L)));
+        service.supervisors(TN);
+        verify(jdbc).query(argThat((String sql) -> sql.contains("u.pays_id = 179") && !sql.contains("IN (")),
+                any(org.springframework.jdbc.core.RowMapper.class));
+        assertThat(service.supervisors(EG)).isEmpty();
+        service.supervisors(null);
+        verify(jdbc).query(argThat((String sql) -> sql.contains("u.pays_id IN (")), any(org.springframework.jdbc.core.RowMapper.class));
     }
 }

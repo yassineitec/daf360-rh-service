@@ -52,6 +52,7 @@ public class InternshipQueryService {
         requireRead();
         assertWindow(f.from(), f.to());
         List<Long> paysIds = pays(f.paysId());
+        if (noCountry(paysIds)) return List.of();
         List<Object> p = new ArrayList<>();
         StringBuilder sql = new StringBuilder(base(todayPays(paysIds))).append("""
                 SELECT i.id AS intern_id, i.matricule, i.last_name, i.first_name, i.pays_id, i.archived,
@@ -81,6 +82,7 @@ public class InternshipQueryService {
         requireRead();
         assertWindow(f.from(), f.to());
         List<Long> paysIds = pays(f.paysId());
+        if (noCountry(paysIds)) return List.of();
         List<Object> p = new ArrayList<>();
         StringBuilder sql = new StringBuilder(base(todayPays(paysIds))).append(PLANNING_COLUMNS).append("WHERE 1 = 1");
         if (paysIds != null) sql.append(" AND i.pays_id IN (").append(joinIds(paysIds)).append(")");
@@ -100,11 +102,14 @@ public class InternshipQueryService {
         requireRead();
         int n = settings.upcomingDays();   // 1..365, validé par HrSettingService
         List<Long> paysIds = pays(requestedPays);
+        Map<InternshipStatus, Long> byStatus = new EnumMap<>(InternshipStatus.class);
+        for (InternshipStatus st : InternshipStatus.values()) byStatus.put(st, 0L);
+        if (noCountry(paysIds)) {
+            return new DashboardDto(0, byStatus, 0, 0, 0, List.of(), List.of(), List.of(), List.of(), n);
+        }
         String base = base(todayPays(paysIds));
         String scope = paysIds == null ? "" : " AND s.intern_pays_id IN (" + joinIds(paysIds) + ")";
 
-        Map<InternshipStatus, Long> byStatus = new EnumMap<>(InternshipStatus.class);
-        for (InternshipStatus st : InternshipStatus.values()) byStatus.put(st, 0L);
         for (KeyCount c : jdbc.query(base + "SELECT s.status AS k, COUNT(*) AS n FROM s WHERE 1 = 1" + scope + " GROUP BY s.status",
                 (rs, i) -> new KeyCount(rs.getString("k"), rs.getLong("n")), new Object[0])) {
             if (c.key() != null) byStatus.merge(InternshipStatus.valueOf(c.key()), c.n(), Long::sum);
@@ -136,6 +141,7 @@ public class InternshipQueryService {
     public List<InternDocumentDto> documents(DocumentFilter f) {
         requireRead();
         List<Long> paysIds = pays(f.paysId());
+        if (noCountry(paysIds)) return List.of();
         List<Object> p = new ArrayList<>();
         StringBuilder sql = new StringBuilder("""
                 SELECT doc.id, doc.intern_id, doc.internship_id, doc.type_value_id, doc.file_name, doc.content_type,
@@ -183,8 +189,17 @@ public class InternshipQueryService {
              + ")\n";
     }
 
-    /** Pays effectivement lus : drapeaux bornés au périmètre ; null = aucun filtre (rôle « Tous les pays »). */
-    private List<Long> pays(List<Long> requested) { return tenantService.resolvePaysList(requested); }
+    /**
+     * Pays effectivement lus : drapeaux bornés au périmètre ; null = aucun filtre (rôle « Tous les pays »).
+     * Les identifiants nuls sont écartés ; une liste vide veut dire « aucun pays » (voir {@link #noCountry}).
+     */
+    private List<Long> pays(List<Long> requested) {
+        List<Long> ids = tenantService.resolvePaysList(requested);
+        return ids == null ? null : ids.stream().filter(Objects::nonNull).distinct().toList();
+    }
+
+    /** Aucun pays lisible : résultat vide, jamais de {@code IN ()} (refusé par SQL Server). */
+    private static boolean noCountry(List<Long> paysIds) { return paysIds != null && paysIds.isEmpty(); }
 
     /** Pays pour lesquels calculer « aujourd'hui » quand il n'y a pas de filtre. */
     private Collection<Long> todayPays(List<Long> paysIds) {

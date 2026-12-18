@@ -21,7 +21,18 @@ import static org.assertj.core.api.Assertions.*;
 class InternDocumentStoreTest {
 
     static final byte[] PDF  = {'%', 'P', 'D', 'F', '-', '1', '.', '7'};
-    static final byte[] DOCX = {'P', 'K', 0x03, 0x04, 0x14, 0x00};
+    static final byte[] DOCX = zip("[Content_Types].xml", "word/document.xml");
+    static final byte[] XLSX = zip("[Content_Types].xml", "xl/workbook.xml");
+
+    static byte[] zip(String... entries) {
+        try {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(out)) {
+                for (String e : entries) { z.putNextEntry(new java.util.zip.ZipEntry(e)); z.write('x'); z.closeEntry(); }
+            }
+            return out.toByteArray();
+        } catch (java.io.IOException e) { throw new IllegalStateException(e); }
+    }
     static final byte[] DOC  = {(byte) 0xD0, (byte) 0xCF, 0x11, (byte) 0xE0, (byte) 0xA1, (byte) 0xB1, 0x1A, (byte) 0xE1, 0};
     static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0, 0x10};
 
@@ -121,5 +132,12 @@ class InternDocumentStoreTest {
         TransactionSynchronizationManager.getSynchronizations()
                 .forEach(sync -> sync.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
         assertThat(Files.exists(root.resolve(s.relativePath()))).isFalse();
+    }
+
+    @Test void docx_withoutAWordPart_isRefused() {
+        fails(() -> store.save(5L, new MockMultipartFile("file", "classeur.docx", "application/octet-stream", XLSX)),
+                ErrorCode.INTERN_DOCUMENT_INVALID, "ne correspond pas");
+        fails(() -> store.save(5L, new MockMultipartFile("file", "tronque.docx", "application/octet-stream", new byte[]{'P', 'K', 3, 4, 0x14, 0})),
+                ErrorCode.INTERN_DOCUMENT_INVALID, "ne correspond pas");
     }
 }

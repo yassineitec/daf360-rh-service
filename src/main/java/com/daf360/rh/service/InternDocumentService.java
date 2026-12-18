@@ -71,11 +71,14 @@ public class InternDocumentService {
     }
 
     public void delete(Long docId, Long callerId) {
-        InternDocument d = docRepo.findById(docId).filter(x -> !Boolean.TRUE.equals(x.getDeleted()))
-                .orElseThrow(() -> notFound(docId));
-        Intern intern = internRepo.findByIdForUpdate(d.getInternId()).orElseThrow(() -> notFound(docId));
+        // Stagiaire verrouillé puis document verrouillé (chargé ici pour la première fois) : deux suppressions
+        // simultanées ne tracent jamais deux DOCUMENT_DELETED.
+        Long internId = docRepo.findInternIdById(docId).orElseThrow(() -> notFound(docId));
+        Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> notFound(docId));
         access.require(intern, InternAccess.DELETE_DOCS);
         access.requireWritable(intern);
+        InternDocument d = docRepo.findByIdForUpdate(docId).filter(x -> !Boolean.TRUE.equals(x.getDeleted()))
+                .orElseThrow(() -> notFound(docId));
         d.setDeleted(true);
         d.setDeletedBy(callerId);
         d.setDeletedAt(OffsetDateTime.now());
