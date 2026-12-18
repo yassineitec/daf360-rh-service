@@ -50,8 +50,9 @@ class InternshipServiceTest {
     InternshipCurrency currency = mock(InternshipCurrency.class);
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
     com.daf360.rh.service.InternMeetingService meetings = mock(com.daf360.rh.service.InternMeetingService.class);
+    com.daf360.rh.service.InternQuestionnaireService questionnaires = mock(com.daf360.rh.service.InternQuestionnaireService.class);
     InternshipService service = new InternshipService(internRepo, internshipRepo, rules, access, sequences, clock,
-            history, mapper, lookups, currency, tenantService, jdbc, meetings);
+            history, mapper, lookups, currency, tenantService, jdbc, meetings, questionnaires);
 
     Intern tnIntern, egIntern, archivedIntern;
     Internship stage;
@@ -206,7 +207,7 @@ class InternshipServiceTest {
         sequences = mock(InternSequenceService.class);
         when(sequences.next(InternSequenceService.Kind.INTERNSHIP, TN, 2026)).thenReturn("ST-TN-2026-002");
         service = new InternshipService(internRepo, internshipRepo, rules, access, sequences, clock,
-                history, mapper, lookups, currency, tenantService, jdbc, meetings);
+                history, mapper, lookups, currency, tenantService, jdbc, meetings, questionnaires);
         service.addInternship(5L, req(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 6, 30)), ME);
         ArgumentCaptor<Internship> cs = ArgumentCaptor.forClass(Internship.class);
         verify(internshipRepo).save(cs.capture());
@@ -247,7 +248,7 @@ class InternshipServiceTest {
 
     @Test void unknownInternship_is404() {
         when(internshipRepo.findByIdForUpdate(999L)).thenReturn(Optional.empty());
-        fails(() -> service.close(999L, ME), ErrorCode.INTERNSHIP_NOT_FOUND);
+        fails(() -> service.close(999L, List.of(), ME), ErrorCode.INTERNSHIP_NOT_FOUND);
     }
 
     // ── 7–9 statuts manuels ──
@@ -290,7 +291,7 @@ class InternshipServiceTest {
     }
 
     @Test void close_cancelsFutureMeetings() {
-        service.close(50L, ME);
+        service.close(50L, List.of(), ME);
         verify(meetings).cancelFuture(stage, ME, "stage clôturé");
     }
 
@@ -333,7 +334,7 @@ class InternshipServiceTest {
 
     // ── 10 clôture ──
     @Test void close_andReopen() {
-        service.close(50L, ME);
+        service.close(50L, List.of(), ME);
         assertThat(stage.getClosed()).isTrue();
         assertThat(stage.getClosedBy()).isEqualTo(ME);
         assertThat(lastEvent().getEvent()).isEqualTo(InternshipEvent.CLOSED);
@@ -343,12 +344,36 @@ class InternshipServiceTest {
         assertThat(lastEvent().getEvent()).isEqualTo(InternshipEvent.REOPENED);
     }
 
+    @Test void close_withIncompleteHrQuestionnaire_staysOpen() {
+        List<com.daf360.rh.dto.internship.AnswerRequest> answers = List.of(new com.daf360.rh.dto.internship.AnswerRequest(60L, null, null));
+        when(questionnaires.saveHrAnswers(stage, answers, ME))
+                .thenThrow(new AppException(ErrorCode.INTERN_QUESTIONNAIRE_INCOMPLETE, "Réponses obligatoires manquantes : Bilan"));
+        fails(() -> service.close(50L, answers, ME), ErrorCode.INTERN_QUESTIONNAIRE_INCOMPLETE, "Bilan");
+        assertThat(stage.getClosed()).isFalse();
+        assertThat(events()).extracting(InternshipHistory::getEvent).doesNotContain(InternshipEvent.CLOSED);
+        verifyNoInteractions(meetings);
+    }
+
+    @Test void close_withHrQuestionnaire_tracesIt() {
+        List<com.daf360.rh.dto.internship.AnswerRequest> answers = List.of(new com.daf360.rh.dto.internship.AnswerRequest(60L, "Bien", null));
+        when(questionnaires.saveHrAnswers(stage, answers, ME)).thenReturn(true);
+        service.close(50L, answers, ME);
+        assertThat(stage.getClosed()).isTrue();
+        assertThat(events()).extracting(InternshipHistory::getEvent)
+                .containsSubsequence(InternshipEvent.CLOSED, InternshipEvent.HR_QUESTIONNAIRE);
+    }
+
+    @Test void close_withoutHrQuestionnaire_tracesOnlyTheClosing() {
+        service.close(50L, List.of(), ME);
+        assertThat(events()).extracting(InternshipHistory::getEvent).doesNotContain(InternshipEvent.HR_QUESTIONNAIRE);
+    }
+
     @Test void close_withManualStatus_orAlreadyClosed_isInvalid() {
         stage.setManualStatus(InternshipManualStatus.SUSPENDED);
-        fails(() -> service.close(50L, ME), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+        fails(() -> service.close(50L, List.of(), ME), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
         stage.setManualStatus(null);
         stage.setClosed(true);
-        fails(() -> service.close(50L, ME), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+        fails(() -> service.close(50L, List.of(), ME), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
     }
 
     @Test void reopen_notClosed_isInvalid() {
@@ -411,7 +436,7 @@ class InternshipServiceTest {
 
     @Test void anyWriteOnAnArchivedDossiersInternship_isReadOnly() {
         tnIntern.setArchived(true);
-        fails(() -> service.close(50L, ME), ErrorCode.INTERN_ARCHIVED);
+        fails(() -> service.close(50L, List.of(), ME), ErrorCode.INTERN_ARCHIVED);
         fails(() -> service.suspend(50L, "x", ME), ErrorCode.INTERN_ARCHIVED);
         fails(() -> service.setHrAppraisal(50L, "x", ME), ErrorCode.INTERN_ARCHIVED);
         fails(() -> service.setActualEndDate(50L, null, ME), ErrorCode.INTERN_ARCHIVED);

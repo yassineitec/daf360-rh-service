@@ -98,7 +98,7 @@ public class InternshipController {
     public InternDossierDto resume(@PathVariable Long id, Authentication auth) { return service.resume(id, actorId(auth)); }
 
     @PostMapping("/internships/{id}/close") @PreAuthorize(MANAGE)
-    public InternDossierDto close(@PathVariable Long id, Authentication auth) { return service.close(id, actorId(auth)); }
+    public InternDossierDto close(@PathVariable Long id, Authentication auth) { return service.close(id, List.of(), actorId(auth)); }
 
     @PostMapping("/internships/{id}/reopen") @PreAuthorize(MANAGE)
     public InternDossierDto reopen(@PathVariable Long id, Authentication auth) { return service.reopen(id, actorId(auth)); }

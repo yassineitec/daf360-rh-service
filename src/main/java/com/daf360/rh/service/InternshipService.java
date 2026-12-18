@@ -53,6 +53,7 @@ public class InternshipService {
     private final TenantService tenantService;
     private final JdbcTemplate jdbc;
     private final InternMeetingService meetings;
+    private final InternQuestionnaireService questionnaires;
 
     /** Blocs A + B + C → stagiaire + 1er stage (§4.2). */
     public InternDossierDto create(CreateInternRequest req, Long callerId) {
@@ -162,15 +163,19 @@ public class InternshipService {
         return mapper.dossier(c.intern().getId());
     }
 
-    /** §4.5 « passer le stage au statut Terminé ». */
-    public InternDossierDto close(Long internshipId, Long callerId) {
+    /** §4.5 « passer le stage au statut Terminé » ; V1.1 : questionnaire RH applicable rempli (réponses obligatoires). */
+    public InternDossierDto close(Long internshipId, List<AnswerRequest> answers, Long callerId) {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
         if (c.s().getManualStatus() != null || Boolean.TRUE.equals(c.s().getClosed())) throw transition("clôturer", c.status());
+        boolean answered = questionnaires.saveHrAnswers(c.s(), answers, callerId);   // refuse AVANT de clôturer
         c.s().setClosed(true);
         c.s().setClosedBy(callerId);
         c.s().setClosedAt(OffsetDateTime.now());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.CLOSED, "Stage clôturé (Terminé)", callerId);
+        if (answered) {
+            history.write(c.intern().getId(), c.s().getId(), InternshipEvent.HR_QUESTIONNAIRE, "Questionnaire RH rempli à la clôture", callerId);
+        }
         meetings.cancelFuture(c.s(), callerId, "stage clôturé");
         return mapper.dossier(c.intern().getId());
     }
