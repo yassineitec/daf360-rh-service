@@ -37,7 +37,7 @@ public class MeetingNotifier {
     private final InternshipClock clock;
 
     /** « réunion de suivi n° 3 » / « réunion de clôture ». */
-    static String label(InternshipMeeting m) {
+    public static String label(InternshipMeeting m) {
         return Boolean.TRUE.equals(m.getIsFinal()) ? "réunion de clôture" : "réunion de suivi n° " + m.getSeq();
     }
 

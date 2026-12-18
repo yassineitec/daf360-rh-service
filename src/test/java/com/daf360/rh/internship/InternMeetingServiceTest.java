@@ -41,8 +41,9 @@ class InternMeetingServiceTest {
     MeetingSync sync = mock(MeetingSync.class);
     MeetingNotifier notifier = mock(MeetingNotifier.class);
     MeetingMapper mapper = mock(MeetingMapper.class);
+    com.daf360.rh.service.InternQuestionnaireService questionnaires = mock(com.daf360.rh.service.InternQuestionnaireService.class);
     InternMeetingService service = new InternMeetingService(internRepo, internshipRepo, meetingRepo, planRepo, access, clock,
-            history, sync, notifier, mapper, new ObjectMapper());
+            history, sync, notifier, mapper, new ObjectMapper(), questionnaires);
 
     /** In-memory internship_meetings. */
     List<InternshipMeeting> db = new ArrayList<>();
@@ -391,5 +392,164 @@ class InternMeetingServiceTest {
         existing(3, 3, "2027-01-11T09:00:00Z", MeetingStatus.CANCELLED);
         service.supervisorChanged(50L);
         verify(sync).pushAfterCommit(List.of(2L));
+    }
+
+    // ══ Task 5 : encadrant ══
+
+    InternshipMeeting m1, m2;
+
+    void twoMeetings() {
+        SecurityContextHolder.clearContext();   // l'encadrant n'a aucune permission
+        m1 = existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
+        m2 = existing(2, 2, "2027-01-11T09:00:00Z", MeetingStatus.PLANNED);
+        m2.setIsFinal(true);
+    }
+
+    @Test void myMeetings_onlyForTheSupervisor() {
+        twoMeetings();
+        service.myMeetings(50L, SUP);
+        verify(mapper).toDtos(List.of(m1, m2), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant());
+        fails(() -> service.myMeetings(50L, 21L), ErrorCode.INTERNSHIP_NOT_FOUND);
+    }
+
+    @Test void postpone_beforeTheNextMeeting_isAccepted() {
+        twoMeetings();
+        OffsetDateTime old = m1.getStartAt();
+        assertThat(service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), " Déplacement "), SUP)).isEqualTo(50L);
+        assertThat(m1.getStatus()).isEqualTo(MeetingStatus.POSTPONED);
+        assertThat(m1.getPostponedFrom()).isEqualTo(old);
+        assertThat(m1.getStartAt()).isEqualTo(t("2027-01-06T14:00:00Z"));
+        assertThat(m1.getEndAt()).isEqualTo(t("2027-01-06T15:00:00Z"));
+        assertThat(m1.getPostponedBy()).isEqualTo(SUP);
+        assertThat(m1.getPostponeReason()).isEqualTo("Déplacement");
+        assertThat(events()).extracting(InternshipHistory::getEvent).containsExactly(InternshipEvent.MEETING_POSTPONED);
+        verify(notifier).postponed(intern, stage, m1, old, SUP);
+        verify(sync).pushAfterCommit(List.of(1L));
+    }
+
+    @Test void postpone_atOrAfterTheNextMeeting_is400() {
+        twoMeetings();
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-11T09:00:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "11/01/2027 à 10:00");
+        assertThat(m1.getStatus()).isEqualTo(MeetingStatus.PLANNED);
+        verifyNoInteractions(sync, notifier);
+    }
+
+    @Test void postpone_lastMeeting_beyondTheInternshipEnd_is400() {
+        twoMeetings();
+        fails(() -> service.postpone(2L, new PostponeRequest(t("2027-04-01T08:00:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "fin du stage");
+        service.postpone(2L, new PostponeRequest(t("2027-03-31T20:00:00Z"), "x"), SUP);
+        assertThat(m2.getStartAt()).isEqualTo(t("2027-03-31T20:00:00Z"));
+    }
+
+    @Test void postpone_invalidRequests() {
+        twoMeetings();
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2026-12-18T07:00:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "futur");
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "  "), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "Motif");
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x".repeat(1001)), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "Motif");
+        fails(() -> service.postpone(1L, new PostponeRequest(null, "x"), SUP), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.postpone(1L, null, SUP), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.postpone(1L, new PostponeRequest(m1.getStartAt(), "x"), SUP), ErrorCode.INTERN_MEETING_INVALID, "identique");
+        verify(meetingRepo, never()).save(any());
+    }
+
+    @Test void postpone_startedMeeting_is422() {
+        twoMeetings();
+        now("2027-01-04T09:30:00Z");
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+    }
+
+    @Test void postpone_cancelledMeeting_is422() {
+        twoMeetings();
+        m1.setStatus(MeetingStatus.CANCELLED);
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+    }
+
+    @Test void postpone_cancelledInternship_is422() {
+        twoMeetings();
+        stage.setManualStatus(InternshipManualStatus.CANCELLED);
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION);
+    }
+
+    @Test void postpone_byAnotherUser_is404() {
+        twoMeetings();
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), 21L), ErrorCode.INTERN_MEETING_NOT_FOUND);
+        fails(() -> service.postpone(999L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), SUP), ErrorCode.INTERN_MEETING_NOT_FOUND);
+    }
+
+    @Test void postpone_archivedDossier_is409() {
+        twoMeetings();
+        intern.setArchived(true);
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), SUP), ErrorCode.INTERN_ARCHIVED);
+    }
+
+    @Test void feedback_beforeTheEnd_is422() {
+        twoMeetings();
+        now("2027-01-04T09:30:00Z");
+        fails(() -> service.feedback(1L, new FeedbackRequest("RAS", null), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION, "pas encore terminée");
+    }
+
+    @Test void feedback_afterTheEnd_isStored_andStopsReminders() {
+        twoMeetings();
+        now("2027-01-04T10:01:00Z");
+        assertThat(service.feedback(1L, new FeedbackRequest(" RAS ", null), SUP)).isEqualTo(50L);
+        assertThat(m1.getFeedbackText()).isEqualTo("RAS");
+        assertThat(m1.getFeedbackBy()).isEqualTo(SUP);
+        assertThat(m1.getFeedbackAt()).isEqualTo(t("2027-01-04T10:01:00Z"));
+        assertThat(m1.getStatus()).isEqualTo(MeetingStatus.DONE);
+        assertThat(MeetingRules.reminderDue(m1, Instant.parse("2027-01-05T09:00:00Z"), TUNIS)).isFalse();
+        verify(questionnaires, never()).saveSupervisorAnswers(any(), any(), any(), any());
+        assertThat(events()).extracting(InternshipHistory::getEvent).containsExactly(InternshipEvent.MEETING_FEEDBACK);
+        verify(notifier).feedbackGiven(intern, stage, m1, SUP);
+    }
+
+    @Test void feedback_onTheFinalMeeting_requiresTheQuestionnaire() {
+        twoMeetings();
+        now("2027-01-11T10:01:00Z");
+        List<AnswerRequest> answers = List.of(new AnswerRequest(40L, null, 4));
+        doThrow(new AppException(ErrorCode.INTERN_QUESTIONNAIRE_INCOMPLETE, "Réponses obligatoires manquantes"))
+                .when(questionnaires).saveSupervisorAnswers(stage, m2, answers, SUP);
+        fails(() -> service.feedback(2L, new FeedbackRequest("Bilan", answers), SUP), ErrorCode.INTERN_QUESTIONNAIRE_INCOMPLETE);
+        assertThat(m2.getFeedbackAt()).isNull();
+        verify(notifier, never()).feedbackGiven(any(), any(), any(), any());
+
+        doNothing().when(questionnaires).saveSupervisorAnswers(stage, m2, answers, SUP);
+        service.feedback(2L, new FeedbackRequest("Bilan", answers), SUP);
+        assertThat(m2.getFeedbackAt()).isNotNull();
+        verify(questionnaires, times(2)).saveSupervisorAnswers(stage, m2, answers, SUP);
+    }
+
+    @Test void feedback_invalid() {
+        twoMeetings();
+        now("2027-01-04T10:01:00Z");
+        fails(() -> service.feedback(1L, new FeedbackRequest("  ", null), SUP), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.feedback(1L, null, SUP), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.feedback(1L, new FeedbackRequest("x".repeat(4001), null), SUP), ErrorCode.INTERN_MEETING_INVALID);
+        service.feedback(1L, new FeedbackRequest("RAS", null), SUP);
+        fails(() -> service.feedback(1L, new FeedbackRequest("encore", null), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION, "déjà donné");
+        m2.setStatus(MeetingStatus.CANCELLED);
+        now("2027-01-11T10:01:00Z");
+        fails(() -> service.feedback(2L, new FeedbackRequest("RAS", null), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION, "annulée");
+    }
+
+    @Test void feedback_archivedDossier_is409_otherUser_is404() {
+        twoMeetings();
+        now("2027-01-04T10:01:00Z");
+        fails(() -> service.feedback(1L, new FeedbackRequest("RAS", null), 21L), ErrorCode.INTERN_MEETING_NOT_FOUND);
+        intern.setArchived(true);
+        fails(() -> service.feedback(1L, new FeedbackRequest("RAS", null), SUP), ErrorCode.INTERN_ARCHIVED);
+    }
+
+    @Test void myQuestionnaire_onlyForTheFinalMeeting() {
+        twoMeetings();
+        QuestionnaireDto q = new QuestionnaireDto(4L, "PFE", QuestionAudience.SUPERVISOR, List.of());
+        when(questionnaires.applicable(QuestionAudience.SUPERVISOR, 30L, 4L)).thenReturn(q);
+        assertThat(service.myQuestionnaire(2L, SUP)).isEqualTo(q);
+        assertThat(service.myQuestionnaire(1L, SUP)).isEqualTo(QuestionnaireDto.none(QuestionAudience.SUPERVISOR));
+        fails(() -> service.myQuestionnaire(2L, 21L), ErrorCode.INTERN_MEETING_NOT_FOUND);
     }
 }

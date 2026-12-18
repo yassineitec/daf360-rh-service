@@ -44,6 +44,7 @@ public class InternMeetingService {
     private final MeetingNotifier notifier;
     private final MeetingMapper mapper;
     private final ObjectMapper json;
+    private final InternQuestionnaireService questionnaires;
 
     // ── Lecture RH ──────────────────────────────────────────────────────────
 
@@ -191,6 +192,112 @@ public class InternMeetingService {
         Instant now = clock.now().toInstant();
         sync.pushAfterCommit(meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId).stream()
                 .filter(m -> MeetingRules.upcoming(m, now)).map(InternshipMeeting::getId).toList());
+    }
+
+    // ── Encadrant (aucune permission : l'affectation au stage suffit ; sinon « n'existe pas ») ──
+
+    @Transactional(readOnly = true)
+    public List<MeetingDto> myMeetings(Long internshipId, Long callerId) {
+        Internship s = internshipRepo.findById(internshipId)
+                .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId))
+                .orElseThrow(() -> internshipNotFound(internshipId));
+        Intern intern = internRepo.findById(s.getInternId()).orElseThrow(() -> internshipNotFound(internshipId));
+        return dtos(s, intern);
+    }
+
+    public Long postpone(Long meetingId, PostponeRequest req, Long callerId) {
+        SCtx c = lockForSupervisor(meetingId, callerId);
+        InternshipMeeting m = c.m();
+        Instant now = clock.now().toInstant();
+        if (!MeetingRules.upcoming(m, now)) throw transition("Seule une réunion pas encore commencée peut être reportée");
+        if (c.s().getManualStatus() == InternshipManualStatus.CANCELLED) throw transition("Stage annulé : report impossible");
+        if (req == null || req.startAt() == null) throw invalid("Nouvelle date et heure obligatoires");
+        String reason = req.reason() == null ? "" : req.reason().trim();
+        if (reason.isEmpty()) throw invalid("Motif du report obligatoire");
+        if (reason.length() > MeetingRules.REASON_MAX) throw invalid("Motif : " + MeetingRules.REASON_MAX + " caractères au plus");
+        ZoneId zone = clock.zone(c.intern().getPaysId());
+        OffsetDateTime start = req.startAt();
+        if (!start.toInstant().isAfter(now)) throw invalid("La nouvelle date doit être dans le futur");
+        if (start.toInstant().equals(m.getStartAt().toInstant())) throw invalid("La nouvelle date est identique à l'actuelle");
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(c.s().getId());
+        OffsetDateTime limit = MeetingRules.postponeLimit(m, all, c.s().effectiveEndDate(), zone);
+        if (!start.isBefore(limit)) {
+            boolean last = all.stream().noneMatch(x -> x.getStatus() != MeetingStatus.CANCELLED && !x.getId().equals(m.getId())
+                    && x.getStartAt().isAfter(m.getStartAt()));
+            throw invalid(last
+                    ? "La dernière réunion ne peut pas dépasser la fin du stage (" + c.s().effectiveEndDate().format(DATE_FR) + ")"
+                    : "La nouvelle date doit précéder la réunion suivante (le " + limit.atZoneSameInstant(zone).format(DATE_TIME_FR) + ")");
+        }
+        OffsetDateTime old = m.getStartAt();
+        long minutes = m.durationMinutes();
+        m.setPostponedFrom(old);
+        m.setStartAt(start);
+        m.setEndAt(start.plusMinutes(minutes));
+        m.setStatus(MeetingStatus.POSTPONED);
+        m.setPostponeReason(reason);
+        m.setPostponedBy(callerId);
+        m.setPostponedAt(clock.now());
+        m.setUpdatedBy(callerId);
+        m.setUpdatedAt(clock.now());
+        meetingRepo.save(m);
+        history.write(c.intern().getId(), c.s().getId(), InternshipEvent.MEETING_POSTPONED,
+                "Réunion de suivi n° " + m.getSeq() + " reportée du " + old.atZoneSameInstant(zone).format(DATE_TIME_FR)
+                        + " au " + start.atZoneSameInstant(zone).format(DATE_TIME_FR) + " — " + reason, callerId);
+        notifier.postponed(c.intern(), c.s(), m, old, callerId);
+        sync.pushAfterCommit(List.of(m.getId()));
+        return c.s().getId();
+    }
+
+    public Long feedback(Long meetingId, FeedbackRequest req, Long callerId) {
+        SCtx c = lockForSupervisor(meetingId, callerId);
+        InternshipMeeting m = c.m();
+        if (m.getStatus() == MeetingStatus.CANCELLED) throw transition("Réunion annulée : pas de retour à donner");
+        if (m.getFeedbackAt() != null) throw transition("Retour déjà donné pour cette réunion");
+        if (m.getEndAt().toInstant().isAfter(clock.now().toInstant())) throw transition("La réunion n'est pas encore terminée");
+        String text = req == null || req.text() == null ? "" : req.text().trim();
+        if (text.isEmpty()) throw invalid("Votre retour est obligatoire");
+        if (text.length() > MeetingRules.FEEDBACK_MAX) throw invalid("Retour : " + MeetingRules.FEEDBACK_MAX + " caractères au plus");
+        if (Boolean.TRUE.equals(m.getIsFinal())) {
+            questionnaires.saveSupervisorAnswers(c.s(), m, req.answers(), callerId);   // refuse AVANT d'écrire le retour
+        }
+        m.setFeedbackText(text);
+        m.setFeedbackBy(callerId);
+        m.setFeedbackAt(clock.now());
+        m.setStatus(MeetingStatus.DONE);
+        m.setUpdatedBy(callerId);
+        m.setUpdatedAt(clock.now());
+        meetingRepo.save(m);
+        history.write(c.intern().getId(), c.s().getId(), InternshipEvent.MEETING_FEEDBACK,
+                "Retour encadrant sur la " + MeetingNotifier.label(m) + (Boolean.TRUE.equals(m.getIsFinal()) ? " (questionnaire de clôture rempli)" : ""),
+                callerId);
+        notifier.feedbackGiven(c.intern(), c.s(), m, callerId);
+        return c.s().getId();
+    }
+
+    @Transactional(readOnly = true)
+    public QuestionnaireDto myQuestionnaire(Long meetingId, Long callerId) {
+        InternshipMeeting m = meetingRepo.findById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Internship s = internshipRepo.findById(m.getInternshipId())
+                .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId)).orElseThrow(() -> meetingNotFound(meetingId));
+        return Boolean.TRUE.equals(m.getIsFinal())
+                ? questionnaires.applicable(QuestionAudience.SUPERVISOR, s.getTypeValueId(), s.getDepartmentId())
+                : QuestionnaireDto.none(QuestionAudience.SUPERVISOR);
+    }
+
+    record SCtx(Intern intern, Internship s, InternshipMeeting m) {}
+
+    /** Encadrant : stagiaire, stage, réunion verrouillés dans cet ordre ; pas son stage = 404 ; dossier archivé = 409. */
+    private SCtx lockForSupervisor(Long meetingId, Long callerId) {
+        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Long internId = internshipRepo.findInternIdById(internshipId).orElseThrow(() -> meetingNotFound(meetingId));
+        Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> meetingNotFound(meetingId));
+        Internship s = internshipRepo.findByIdForUpdate(internshipId)
+                .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId)).orElseThrow(() -> meetingNotFound(meetingId));
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        if (Boolean.TRUE.equals(intern.getArchived())) {
+            throw new AppException(ErrorCode.INTERN_ARCHIVED, "Dossier archivé : lecture seule");
+        }
+        return new SCtx(intern, s, m);
     }
 
     // ── Internes ────────────────────────────────────────────────────────────
