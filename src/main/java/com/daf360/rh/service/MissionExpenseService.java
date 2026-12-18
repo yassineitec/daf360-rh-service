@@ -52,6 +52,7 @@ public class MissionExpenseService {
     private final MissionAttachmentStore       store;
     private final MissionMapper                mapper;
     private final TenantService                tenantService;
+    private final com.daf360.rh.mission.MissionExpenseTypeService expenseTypes;
 
     // ── RH : « Frais des missions » ───────────────────────────────────────────
 
@@ -77,6 +78,7 @@ public class MissionExpenseService {
             // Nothing entered and nothing to remove: the expenses stay « Non saisis ».
             return mapper.toDto(m, true);
         }
+        var catalog = expenseTypes.catalog();
         Set<Long> kept = new HashSet<>();
         List<MissionExpenseLine> toSave = new ArrayList<>();
         for (var in : input) {
@@ -91,7 +93,9 @@ public class MissionExpenseService {
                 line.setUpdatedBy(callerId);
                 line.setUpdatedAt(OffsetDateTime.now());
             }
-            line.setCategory(in.category());
+            String type = catalog.checkedType(in.category(), line.getCategory());
+            line.setSubcategoryId(catalog.checkedSub(in.subcategoryId(), type, line.getSubcategoryId()));
+            line.setCategory(type);
             line.setDescription(trimToNull(in.description()));
             line.setAmount(in.amount());
             line.setExpenseDate(in.expenseDate());

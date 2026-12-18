@@ -27,6 +27,10 @@ public class MissionDto {
 
     private Long   employeeUserId;
     private String employeeName;
+    /** Face of the employee (photo of their profile, else initials / gendered placeholder). */
+    private Long employeeProfileId;
+    private String employeePhotoUrl;
+    private String employeeGender;
     private String employeeRoleName;
 
     private Long   createdBy;

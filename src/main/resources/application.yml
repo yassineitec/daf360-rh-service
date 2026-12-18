@@ -106,6 +106,16 @@ app:
   # Shared secret for /api/hr/internal/** (log-service presence scheduler). MUST match
   # log-service's rh.internal-api-key. Blank = internal endpoints return 403.
   internal-api-key: ${INTERNAL_API_KEY:daf360-internal-change-me}
+  # « Nouvelle mission » › Ville de destination : suggestions de villes du pays choisi
+  # (GET /api/hr/missions/cities). auto = Google Places si la clé est renseignée, sinon GeoNames
+  # si l'utilisateur est renseigné, sinon Photon (OpenStreetMap, sans clé, sans garantie).
+  # none = pas de suggestions. Le champ reste en saisie libre dans tous les cas.
+  mission-cities:
+    provider: ${MISSION_CITIES_PROVIDER:auto}
+    google-api-key: ${GOOGLE_PLACES_API_KEY:}
+    geonames-username: ${GEONAMES_USERNAME:}
+    photon-url: ${PHOTON_URL:https://photon.komoot.io}
+    language: ${MISSION_CITIES_LANGUAGE:fr}
   # Microsoft Graph / SharePoint document storage — blank = disabled (GraphSharePointService
   # skips upload silently, local disk save is unaffected). Set these 3 as real env vars,
   # never as hardcoded defaults here.

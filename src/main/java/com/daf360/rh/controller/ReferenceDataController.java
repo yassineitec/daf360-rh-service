@@ -1,6 +1,8 @@
 package com.daf360.rh.controller;
 
 import com.daf360.rh.dto.ref.CreateRefDataRequest;
+import com.daf360.rh.dto.ref.MissionExpenseTypeDto;
+import com.daf360.rh.dto.ref.SaveMissionExpenseTypeRequest;
 import com.daf360.rh.dto.ref.PaysSchedulingDto;
 import com.daf360.rh.dto.ref.PaysTimezoneDto;
 import com.daf360.rh.dto.ref.UpdatePaysSchedulingRequest;
@@ -43,6 +45,7 @@ public class ReferenceDataController {
     /** One resolver for holidays across the whole app — see myHolidays. */
     private final com.daf360.rh.service.WorkingDayCalculator workingDays;
     private final JdbcTemplate         jdbc;
+    private final com.daf360.rh.mission.MissionExpenseTypeService missionExpenseTypes;
 
     /**
      * The entities whose dimension lists this caller may read, as
@@ -245,6 +248,41 @@ public class ReferenceDataController {
     @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     public ResponseEntity<Void> deleteItAssetType(@PathVariable Long id) {
         refService.deleteItAssetType(id);
+        return ResponseEntity.noContent().build();
+    }
+
+    // ── Mission expense types (global, V156) ─────────────────────────────────
+
+    /**
+     * Types with their sub-expenses (V157) — the expense editor's choice (active ones);
+     * {@code includeInactive=true} adds the deactivated types and sub-expenses.
+     */
+    @GetMapping("/mission-expense-categories")
+    @PreAuthorize("isAuthenticated()")
+    public List<MissionExpenseTypeDto> getMissionExpenseCategories(
+            @RequestParam(defaultValue = "false") boolean includeInactive) {
+        return missionExpenseTypes.list(includeInactive);
+    }
+
+    /** Adds a type with its sub-expenses. */
+    @PostMapping("/mission-expense-categories")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public ResponseEntity<MissionExpenseTypeDto> createMissionExpenseCategory(@Valid @RequestBody SaveMissionExpenseTypeRequest req) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(missionExpenseTypes.create(req));
+    }
+
+    /** Edits a type's labels / order and replaces its sub-expense list. */
+    @PutMapping("/mission-expense-categories/{id}")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public MissionExpenseTypeDto updateMissionExpenseCategory(@PathVariable Long id,
+                                                             @Valid @RequestBody SaveMissionExpenseTypeRequest req) {
+        return missionExpenseTypes.update(id, req);
+    }
+
+    @DeleteMapping("/mission-expense-categories/{id}")
+    @PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public ResponseEntity<Void> deleteMissionExpenseCategory(@PathVariable Long id) {
+        missionExpenseTypes.deactivate(id);
         return ResponseEntity.noContent().build();
     }
 

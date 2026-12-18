@@ -5,8 +5,11 @@ import com.daf360.rh.domain.MissionChange;
 import com.daf360.rh.domain.MissionExpenseLine;
 import com.daf360.rh.domain.MissionStatusHistory;
 import com.daf360.rh.domain.enums.MissionExpenseStatus;
+import com.daf360.rh.domain.enums.MissionStatus;
 import com.daf360.rh.dto.mission.*;
 import com.daf360.rh.repository.MissionChangeRepository;
+import com.daf360.rh.domain.MissionExpenseCategory;
+import com.daf360.rh.domain.MissionExpenseSubcategory;
 import com.daf360.rh.repository.MissionExpenseLineRepository;
 import com.daf360.rh.repository.MissionStatusHistoryRepository;
 import lombok.RequiredArgsConstructor;
@@ -35,6 +38,7 @@ public class MissionMapper {
 
     private final MissionLookups lookups;
     private final MissionExpenseLineRepository lineRepo;
+    private final MissionExpenseTypeService expenseTypes;
     private final MissionChangeRepository changeRepo;
     private final MissionStatusHistoryRepository historyRepo;
 
@@ -104,7 +108,9 @@ public class MissionMapper {
         dto.setExpenseTotal(total(m, sum));
 
         {
-            dto.setExpenseLines(lines.stream().map(MissionMapper::lineDto).toList());
+            MissionExpenseTypeService.Catalog catalog = expenseTypes.catalog();
+            dto.setExpenseLines(lines.stream()
+                    .map(l -> lineDto(l, catalog.type(l.getCategory()), catalog.sub(l.getSubcategoryId()))).toList());
             dto.setHistory(history.stream().map(h -> {
                 MissionHistoryEntryDto e = new MissionHistoryEntryDto();
                 e.setId(h.getId());
@@ -179,8 +185,20 @@ public class MissionMapper {
             e.setDestinationLabel(destinationLabel(m, pays));
             e.setEmployeeUserId(m.getEmployeeUserId());
             e.setEmployeeName(nameOf(users, m.getEmployeeUserId()));
+            UserRow face = users.get(m.getEmployeeUserId());
+            if (face != null) {
+                e.setEmployeeProfileId(face.profileId());
+                e.setEmployeePhotoUrl(face.photoUrl());
+                e.setEmployeeGender(face.gender());
+            }
+            e.setPostponed(isPostponed(m));
             return e;
         }).toList();
+    }
+
+    /** Waiting for a new validation after « Reporter » (the only path back to pending with a decision). */
+    public static boolean isPostponed(Mission m) {
+        return m.getStatus() == MissionStatus.PENDING_VALIDATION && m.getDecidedAt() != null;
     }
 
     /** « Ville, Pays » — the free-text country wins, else the label of destination_pays_id. */
@@ -202,6 +220,9 @@ public class MissionMapper {
         dto.setEmployeeUserId(m.getEmployeeUserId());
         dto.setEmployeeName(employee == null ? null : employee.fullName());
         dto.setEmployeeRoleName(employee == null ? null : employee.roleName());
+        dto.setEmployeeProfileId(employee == null ? null : employee.profileId());
+        dto.setEmployeePhotoUrl(employee == null ? null : employee.photoUrl());
+        dto.setEmployeeGender(employee == null ? null : employee.gender());
         Long homePays = employee != null && employee.paysId() != null ? employee.paysId() : m.getPaysId();
         dto.setEmployeePaysName(homePays == null ? null : pays.get(homePays));
 
@@ -249,10 +270,15 @@ public class MissionMapper {
         addIfPresent(paysIds, m.getPaysId(), m.getDestinationPaysId());
     }
 
-    private static MissionExpenseLineDto lineDto(MissionExpenseLine l) {
+    private static MissionExpenseLineDto lineDto(MissionExpenseLine l, MissionExpenseCategory type, MissionExpenseSubcategory sub) {
         MissionExpenseLineDto d = new MissionExpenseLineDto();
         d.setId(l.getId());
         d.setCategory(l.getCategory());
+        d.setCategoryLabelFr(type != null ? type.getLabelFr() : null);
+        d.setCategoryLabelEn(type != null ? type.getLabelEn() : null);
+        d.setSubcategoryId(l.getSubcategoryId());
+        d.setSubcategoryLabelFr(sub != null ? sub.getLabelFr() : null);
+        d.setSubcategoryLabelEn(sub != null ? sub.getLabelEn() : null);
         d.setDescription(l.getDescription());
         d.setAmount(l.getAmount());
         d.setExpenseDate(l.getExpenseDate());

@@ -24,4 +24,13 @@ public class MissionCalendarEventDto {
     private String        destinationLabel;
     private Long          employeeUserId;
     private String        employeeName;
+    /** Face of the employee (photo of their profile, else initials / gendered placeholder). */
+    private Long          employeeProfileId;
+    private String        employeePhotoUrl;
+    private String        employeeGender;
+    /**
+     * Postponed and waiting to be validated again: PENDING_VALIDATION with an RH decision
+     * already stamped — only « Reporter » puts a decided mission back to pending.
+     */
+    private boolean       postponed;
 }

@@ -3,7 +3,7 @@ package com.daf360.rh.mission;
 import com.daf360.rh.domain.Mission;
 import com.daf360.rh.domain.MissionExpenseLine;
 import com.daf360.rh.domain.MissionStatusHistory;
-import com.daf360.rh.domain.enums.MissionExpenseCategory;
+import com.daf360.rh.domain.MissionExpenseCategory;
 import com.daf360.rh.domain.enums.MissionExpenseStatus;
 import com.daf360.rh.domain.enums.MissionScope;
 import com.daf360.rh.domain.enums.MissionStatus;
@@ -11,6 +11,9 @@ import com.daf360.rh.dto.mission.MissionDto;
 import com.daf360.rh.dto.mission.SaveMissionExpensesRequest;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.domain.MissionExpenseSubcategory;
+import com.daf360.rh.repository.MissionExpenseCategoryRepository;
+import com.daf360.rh.repository.MissionExpenseSubcategoryRepository;
 import com.daf360.rh.repository.MissionExpenseLineRepository;
 import com.daf360.rh.repository.MissionRepository;
 import com.daf360.rh.repository.MissionStatusHistoryRepository;
@@ -47,15 +50,31 @@ class MissionExpenseServiceTest {
     TenantService tenantService = mock(TenantService.class);
     MissionAttachmentStore store = mock(MissionAttachmentStore.class);
     MissionMapper mapper = mock(MissionMapper.class);
+    MissionExpenseCategoryRepository categoryRepo = mock(MissionExpenseCategoryRepository.class);
+    MissionExpenseSubcategoryRepository subRepo = mock(MissionExpenseSubcategoryRepository.class);
+    MissionExpenseTypeService expenseTypes = new MissionExpenseTypeService(categoryRepo, subRepo);
 
     MissionAccess access = new MissionAccess(tenantService);
     MissionHistoryWriter history = new MissionHistoryWriter(historyRepo);
-    MissionExpenseService service = new MissionExpenseService(missionRepo, lineRepo, access, history, store, mapper, tenantService);
+    MissionExpenseService service = new MissionExpenseService(missionRepo, lineRepo, access, history, store, mapper, tenantService, expenseTypes);
 
     @BeforeEach
     void setUp() {
         when(tenantService.getPaysScope()).thenReturn(new PaysScopeContext.Scope(false, Set.of(TN)));
         when(missionRepo.save(any(Mission.class))).thenAnswer(i -> i.getArgument(0));
+        // The five historical types plus VISA, deactivated in the admin.
+        List<MissionExpenseCategory> types = new ArrayList<>();
+        long typeId = 1;
+        for (String c : List.of("TRANSPORT", "LODGING", "MEALS", "PER_DIEM", "OTHER")) {
+            types.add(MissionExpenseCategory.builder().id(typeId++).code(c).labelFr(c).labelEn(c).build());
+        }
+        types.add(MissionExpenseCategory.builder().code("VISA").labelFr("Visa").labelEn("Visa").isActive(false).build());
+        when(categoryRepo.findAllByOrderBySortOrderAscIdAsc()).thenReturn(types);
+        // LODGING (id 2) › Hôtel (61), Gîte (62, deactivated); TRANSPORT (id 1) › Avion (63).
+        when(subRepo.findAllByOrderByCategoryIdAscSortOrderAscIdAsc()).thenReturn(List.of(
+                MissionExpenseSubcategory.builder().id(61L).categoryId(2L).code("HOTEL").labelFr("Hôtel").labelEn("Hotel").build(),
+                MissionExpenseSubcategory.builder().id(62L).categoryId(2L).code("GITE").labelFr("Gîte").labelEn("Cottage").isActive(false).build(),
+                MissionExpenseSubcategory.builder().id(63L).categoryId(1L).code("AVION").labelFr("Avion").labelEn("Flight").build()));
         when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(anyLong())).thenReturn(List.of());
         when(mapper.toDto(any(), anyBoolean())).thenAnswer(i -> {
             Mission m = i.getArgument(0);
@@ -93,12 +112,16 @@ class MissionExpenseServiceTest {
         return r;
     }
 
-    static SaveMissionExpensesRequest.Line line(Long id, MissionExpenseCategory c, String amount) {
-        return new SaveMissionExpensesRequest.Line(id, c, "desc", new BigDecimal(amount), LocalDate.of(2026, 12, 20), null);
+    static SaveMissionExpensesRequest.Line line(Long id, String c, String amount) {
+        return lineWithSub(id, c, null, amount);
+    }
+
+    static SaveMissionExpensesRequest.Line lineWithSub(Long id, String c, Long sub, String amount) {
+        return new SaveMissionExpensesRequest.Line(id, c, sub, "desc", new BigDecimal(amount), LocalDate.of(2026, 12, 20), null);
     }
 
     static MissionExpenseLine stored(long id, String path) {
-        return MissionExpenseLine.builder().id(id).missionId(5L).category(MissionExpenseCategory.OTHER)
+        return MissionExpenseLine.builder().id(id).missionId(5L).category("OTHER")
                 .amount(BigDecimal.ONE).expenseDate(LocalDate.of(2026, 12, 20)).attachmentPath(path).build();
     }
 
@@ -115,8 +138,8 @@ class MissionExpenseServiceTest {
         as("RH_MANAGE_MISSION_BILLETERIE");
         Mission m = mission(MissionStatus.VALIDATED, null, TN);
 
-        service.save(5L, request("EUR", line(null, MissionExpenseCategory.TRANSPORT, "300"),
-                line(null, MissionExpenseCategory.LODGING, "150.5")), DESK);
+        service.save(5L, request("EUR", line(null, "TRANSPORT", "300"),
+                line(null, "LODGING", "150.5")), DESK);
 
         assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
         assertThat(m.getExpenseCurrency()).isEqualTo("EUR");
@@ -134,10 +157,10 @@ class MissionExpenseServiceTest {
     void save_onPendingValidationOrRefused_isInvalid() {
         as("RH_MANAGE_MISSION_BILLETERIE");
         mission(MissionStatus.PENDING_VALIDATION, null, TN);
-        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, MissionExpenseCategory.MEALS, "10")), DESK))
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, "MEALS", "10")), DESK))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_TRANSITION));
         mission(MissionStatus.REFUSED, null, TN);
-        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, MissionExpenseCategory.MEALS, "10")), DESK))
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, "MEALS", "10")), DESK))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_INVALID_TRANSITION));
         verify(lineRepo, never()).saveAll(any());
     }
@@ -147,7 +170,7 @@ class MissionExpenseServiceTest {
     void save_whilePendingFinance_isLocked() {
         as("RH_MANAGE_MISSION_BILLETERIE");
         mission(MissionStatus.VALIDATED, MissionExpenseStatus.PENDING_FINANCE, TN);
-        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, MissionExpenseCategory.MEALS, "10")), DESK))
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, "MEALS", "10")), DESK))
                 .satisfies(e -> assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_EXPENSES_LOCKED));
     }
 
@@ -157,7 +180,7 @@ class MissionExpenseServiceTest {
         as("RH_MANAGE_MISSION_BILLETERIE");
         Mission m = mission(MissionStatus.COMPLETED, MissionExpenseStatus.FINANCE_VALIDATED, TN);
 
-        service.save(5L, request("TND", line(null, MissionExpenseCategory.MEALS, "10")), DESK);
+        service.save(5L, request("TND", line(null, "MEALS", "10")), DESK);
 
         assertThat(m.getExpenseStatus()).isEqualTo(MissionExpenseStatus.DRAFT);
         MissionStatusHistory h = savedHistory().get(0);
@@ -174,7 +197,7 @@ class MissionExpenseServiceTest {
         MissionExpenseLine gone = stored(3L, "missions/5/3-x.pdf");
         when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(5L)).thenReturn(List.of(kept, gone));
 
-        service.save(5L, request("EUR", line(2L, MissionExpenseCategory.MEALS, "42")), DESK);
+        service.save(5L, request("EUR", line(2L, "MEALS", "42")), DESK);
 
         verify(lineRepo).deleteAll(List.of(gone));
         verify(store).delete("missions/5/3-x.pdf");
@@ -184,12 +207,84 @@ class MissionExpenseServiceTest {
         verify(historyRepo, never()).save(any());
     }
 
+    // 5 ter — types de dépense configurables (V156)
+    @Test
+    void save_unknownCategory_isRejected() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, null, TN);
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, "NOPE", "10")), DESK))
+                .isInstanceOfSatisfying(AppException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MISSION_EXPENSE_CATEGORY_INVALID));
+    }
+
+    @Test
+    void save_deactivatedCategory_isRejectedOnANewLine() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, null, TN);
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(null, "VISA", "10")), DESK))
+                .isInstanceOfSatisfying(AppException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MISSION_EXPENSE_CATEGORY_INVALID));
+    }
+
+    @Test
+    void save_deactivatedCategory_staysOnTheLineThatAlreadyHadIt() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
+        MissionExpenseLine old = stored(2L, null);
+        old.setCategory("VISA");
+        when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(5L)).thenReturn(List.of(old));
+
+        service.save(5L, request("EUR", line(2L, "VISA", "60")), DESK);
+
+        assertThat(old.getCategory()).isEqualTo("VISA");
+        assertThat(old.getAmount()).isEqualByComparingTo("60");
+    }
+
+    // 5 quater — sous-dépenses (V157)
+    @Test
+    @SuppressWarnings("unchecked")
+    void save_subcategoryOfTheType_isKept() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, null, TN);
+
+        service.save(5L, request("EUR", lineWithSub(null, "LODGING", 61L, "200")), DESK);
+
+        ArgumentCaptor<List<MissionExpenseLine>> saved = ArgumentCaptor.forClass(List.class);
+        verify(lineRepo).saveAll(saved.capture());
+        assertThat(saved.getValue().get(0).getSubcategoryId()).isEqualTo(61L);
+    }
+
+    @Test
+    void save_subcategoryOfAnotherType_isRejected() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, null, TN);
+        assertThatThrownBy(() -> service.save(5L, request("EUR", lineWithSub(null, "LODGING", 63L, "200")), DESK))
+                .isInstanceOfSatisfying(AppException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MISSION_EXPENSE_SUBCATEGORY_INVALID));
+    }
+
+    @Test
+    void save_deactivatedSubcategory_isRejectedOnANewLine_butKeptOnItsLine() {
+        as("RH_MANAGE_MISSION_BILLETERIE");
+        mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
+        assertThatThrownBy(() -> service.save(5L, request("EUR", lineWithSub(null, "LODGING", 62L, "80")), DESK))
+                .isInstanceOfSatisfying(AppException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.MISSION_EXPENSE_SUBCATEGORY_INVALID));
+
+        MissionExpenseLine old = stored(2L, null);
+        old.setCategory("LODGING");
+        old.setSubcategoryId(62L);
+        when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(5L)).thenReturn(List.of(old));
+        service.save(5L, request("EUR", lineWithSub(2L, "LODGING", 62L, "90")), DESK);
+        assertThat(old.getSubcategoryId()).isEqualTo(62L);
+    }
+
     // 5 bis
     @Test
     void save_unknownLineId_isRejected() {
         as("RH_MANAGE_MISSION_BILLETERIE");
         mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
-        assertThatThrownBy(() -> service.save(5L, request("EUR", line(99L, MissionExpenseCategory.MEALS, "42")), DESK))
+        assertThatThrownBy(() -> service.save(5L, request("EUR", line(99L, "MEALS", "42")), DESK))
                 .satisfies(e -> {
                     assertThat(codeOf(e)).isEqualTo(ErrorCode.MISSION_EXPENSE_LINE_UNKNOWN);
                     assertThat(codeOf(e).getStatus().value()).isEqualTo(422);
@@ -403,7 +498,7 @@ class MissionExpenseServiceTest {
         as("RH_MANAGE_MISSION_BILLETERIE", "FACT_APPROVE_MISSION_COST");
         Mission m = mission(MissionStatus.VALIDATED, MissionExpenseStatus.DRAFT, TN);
         when(lineRepo.findByMissionIdOrderByExpenseDateAscIdAsc(5L)).thenReturn(List.of(stored(2L, null)));
-        service.save(5L, request("EUR", line(2L, MissionExpenseCategory.MEALS, "5")), DESK);
+        service.save(5L, request("EUR", line(2L, "MEALS", "5")), DESK);
         service.submit(5L, DESK);
         service.financeApprove(5L, null, FINANCE);
         verify(missionRepo, times(3)).findByIdForUpdate(5L);

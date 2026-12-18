@@ -1,6 +1,5 @@
 package com.daf360.rh.dto.mission;
 
-import com.daf360.rh.domain.enums.MissionExpenseCategory;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -32,7 +31,9 @@ public class SaveMissionExpensesRequest {
 
     public record Line(
             Long id,
-            @NotNull MissionExpenseCategory category,
+            @NotBlank @Size(max = 20) String category,
+            /** Optional sub-expense; must belong to {@code category}. */
+            Long subcategoryId,
             @Size(max = 500) String description,
             @NotNull @Positive BigDecimal amount,
             @NotNull LocalDate expenseDate,

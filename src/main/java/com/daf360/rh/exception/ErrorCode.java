@@ -78,6 +78,9 @@ public enum ErrorCode {
     MISSION_ATTACHMENT_NOT_FOUND    (HttpStatus.NOT_FOUND,                "Justificatif introuvable"),
     MISSION_REASON_TOO_LONG         (HttpStatus.BAD_REQUEST,              "Motif trop long (900 caractères maximum)"),
     MISSION_EXPENSE_LINE_UNKNOWN    (HttpStatus.UNPROCESSABLE_CONTENT,     "Ligne de frais inconnue pour cette mission"),
+    MISSION_EXPENSE_CATEGORY_INVALID(HttpStatus.UNPROCESSABLE_CONTENT,     "Type de dépense inconnu ou désactivé"),
+    MISSION_EXPENSE_CATEGORY_LABEL  (HttpStatus.BAD_REQUEST,              "Le libellé du type de dépense est obligatoire"),
+    MISSION_EXPENSE_SUBCATEGORY_INVALID(HttpStatus.UNPROCESSABLE_CONTENT,  "Sous-dépense inconnue, désactivée ou d'un autre type"),
     MISSION_EMPLOYEE_NO_PAYS        (HttpStatus.BAD_REQUEST,              "Le collaborateur n'a pas de pays de rattachement"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");

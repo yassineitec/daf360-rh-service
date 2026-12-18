@@ -3,7 +3,10 @@ package com.daf360.rh.controller;
 import com.daf360.rh.domain.enums.MissionScope;
 import com.daf360.rh.domain.enums.MissionStatus;
 import com.daf360.rh.dto.mission.*;
+import com.daf360.rh.export.XlsxExport;
 import com.daf360.rh.mission.MissionAttachmentStore;
+import com.daf360.rh.mission.city.CitySearchService;
+import com.daf360.rh.mission.city.CitySuggestion;
 import com.daf360.rh.service.MissionExpenseService;
 import com.daf360.rh.service.MissionService;
 import jakarta.validation.Valid;
@@ -21,6 +24,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.List;
 
 /**
@@ -44,6 +48,7 @@ public class MissionController {
 
     private final MissionService service;
     private final MissionExpenseService expenseService;
+    private final CitySearchService citySearch;
 
     // ── Gestion des missions ──────────────────────────────────────────────────
 
@@ -52,6 +57,17 @@ public class MissionController {
     @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_EDIT_MISSION')")
     public List<MissionEligibleEmployeeDto> eligibleEmployees(Authentication auth) {
         return service.eligibleEmployees(actorId(auth));
+    }
+
+    /**
+     * « Ville de destination » suggestions: cities of {@code country} (ISO alpha-2) matching
+     * {@code q}. Proxied so the provider key never reaches the browser; empty list when the
+     * provider is off or failing — the field stays free text.
+     */
+    @GetMapping("/cities")
+    @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_EDIT_MISSION')")
+    public List<CitySuggestion> cities(@RequestParam String country, @RequestParam String q) {
+        return citySearch.search(country, q);
     }
 
     @GetMapping
@@ -64,6 +80,29 @@ public class MissionController {
                                  @RequestParam(required = false) List<MissionStatus> status,
                                  Authentication auth) {
         return service.list(new MissionFilter(paysId, employeeId, scope, from, to, status), actorId(auth));
+    }
+
+    /**
+     * Excel file of what a missions screen shows (see {@link MissionExportRequest}). Any right
+     * that opens one of the three screens may export it.
+     */
+    @PostMapping("/export")
+    @PreAuthorize("hasAnyAuthority('RH_CREATE_MISSION','RH_VIEW_MISSIONS','RH_VIEW_ALL_MISSIONS','RH_MANAGE_MISSION_BILLETERIE')")
+    public ResponseEntity<byte[]> export(@Valid @RequestBody MissionExportRequest request) {
+        List<List<Object>> rows = request.rows().stream()
+                .map(row -> row.stream().limit(request.headers().size()).map(MissionController::exportCell).toList())
+                .toList();
+        return XlsxExport.response(request.fileName(), request.sheetName(), request.headers(), rows);
+    }
+
+    /** An ISO day becomes a date cell; numbers and booleans stay typed; anything else is text. */
+    static Object exportCell(Object v) {
+        if (v == null || v instanceof Number || v instanceof Boolean) return v;
+        String s = v.toString();
+        if (s.length() == 10 && s.charAt(4) == '-' && s.charAt(7) == '-') {
+            try { return LocalDate.parse(s); } catch (DateTimeParseException ignored) { /* text */ }
+        }
+        return s;
     }
 
     @GetMapping("/calendar")

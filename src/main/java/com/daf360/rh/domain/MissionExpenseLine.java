@@ -1,6 +1,5 @@
 package com.daf360.rh.domain;
 
-import com.daf360.rh.domain.enums.MissionExpenseCategory;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -29,9 +28,13 @@ public class MissionExpenseLine {
     @Column(name = "mission_id", nullable = false)
     private Long missionId;
 
-    @Enumerated(EnumType.STRING)
-    @Column(name = "category", nullable = false, length = 20)
-    private MissionExpenseCategory category;
+    /** Code of a {@link MissionExpenseCategory} (FK since V156). */
+    @Column(name = "category", nullable = false, length = 20, columnDefinition = "nvarchar(20)")
+    private String category;
+
+    /** Optional sub-expense of that type (V157). */
+    @Column(name = "subcategory_id")
+    private Long subcategoryId;
 
     @Column(name = "description", length = 500, columnDefinition = "nvarchar(500)")
     private String description;

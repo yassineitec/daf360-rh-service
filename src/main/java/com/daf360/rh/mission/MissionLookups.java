@@ -24,18 +24,28 @@ public class MissionLookups {
     private final JdbcTemplate jdbcTemplate;
     private final MissionExpenseLineRepository lineRepo;
 
-    public record UserRow(Long id, String fullName, String roleName, Long paysId) {}
+    /** A user, with the face of their employee profile (none for an account without profile). */
+    public record UserRow(Long id, String fullName, String roleName, Long paysId,
+                          Long profileId, String photoUrl, String gender) {
+        public UserRow(Long id, String fullName, String roleName, Long paysId) {
+            this(id, fullName, roleName, paysId, null, null, null);
+        }
+    }
 
     /** id → name / role / pays of a batch of users. */
     public Map<Long, UserRow> users(Collection<Long> userIds) {
         Map<Long, UserRow> byId = new LinkedHashMap<>();
         for (List<Long> chunk : chunks(userIds)) {
             jdbcTemplate.query(
-                    "SELECT u.id, u.fullName, u.pays_id, r.frenchName AS role_name "
+                    "SELECT u.id, u.fullName, u.pays_id, r.frenchName AS role_name, "
+                            + "ep.id AS profile_id, ep.photo_url, ep.gender "
                             + "FROM Users u LEFT JOIN Roles r ON r.id = u.role_id "
+                            + "OUTER APPLY (SELECT TOP 1 p.id, p.photo_url, p.gender FROM employee_profiles p "
+                            + "             WHERE p.user_id = u.id ORDER BY p.id DESC) ep "
                             + "WHERE u.id IN (" + placeholders(chunk) + ")",
                     (RowCallbackHandler) rs -> byId.put(rs.getLong("id"), new UserRow(rs.getLong("id"),
-                            rs.getString("fullName"), rs.getString("role_name"), rs.getObject("pays_id", Long.class))),
+                            rs.getString("fullName"), rs.getString("role_name"), rs.getObject("pays_id", Long.class),
+                            rs.getObject("profile_id", Long.class), rs.getString("photo_url"), rs.getString("gender"))),
                     chunk.toArray());
         }
         return byId;

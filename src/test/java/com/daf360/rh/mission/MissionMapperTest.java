@@ -26,7 +26,7 @@ class MissionMapperTest {
     MissionExpenseLineRepository lineRepo = mock(MissionExpenseLineRepository.class);
     MissionChangeRepository changeRepo = mock(MissionChangeRepository.class);
     MissionStatusHistoryRepository historyRepo = mock(MissionStatusHistoryRepository.class);
-    MissionMapper mapper = new MissionMapper(lookups, lineRepo, changeRepo, historyRepo);
+    MissionMapper mapper = new MissionMapper(lookups, lineRepo, new MissionExpenseTypeService(mock(com.daf360.rh.repository.MissionExpenseCategoryRepository.class), mock(com.daf360.rh.repository.MissionExpenseSubcategoryRepository.class)), changeRepo, historyRepo);
 
     static Mission mission(long id, MissionExpenseStatus expenses) {
         return Mission.builder().id(id).paysId(179L).employeeUserId(20L).createdBy(10L).title("Audit").city("Sfax")
