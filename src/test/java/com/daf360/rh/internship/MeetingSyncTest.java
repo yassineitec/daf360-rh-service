@@ -130,7 +130,8 @@ class MeetingSyncTest {
     }
 
     @Test void load_locksTheMeetingRow_insideANewTransaction() {
-        org.assertj.core.api.Assertions.assertThat(MeetingSync.LOAD_SQL).contains("internship_meetings m WITH (UPDLOCK, ROWLOCK)");
+        org.assertj.core.api.Assertions.assertThat(MeetingSync.LOAD_SQL).contains("internship_meetings m WITH (UPDLOCK, ROWLOCK)")
+                .contains("dbo.internships s WITH (NOLOCK)").contains("dbo.Users sv WITH (NOLOCK)");
         loads(row(false, "PLANNED", null, null, "rh@arx.ing"));
         when(graph.createEvent(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
         sync.push(5L);

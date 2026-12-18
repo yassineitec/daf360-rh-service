@@ -31,15 +31,18 @@ import java.util.*;
 @Component
 public class MeetingSync {
 
+    // Seule la ligne de la réunion est verrouillée (UPDLOCK) ; libellés et adresses lus sans verrou (NOLOCK) : la poussée
+    // n'attend jamais un verrou métier sur le stage ou le stagiaire, donc pas d'interblocage avec une écriture RH qui
+    // verrouille ensuite la réunion.
     static final String LOAD_SQL = """
             SELECT m.id, m.seq, m.start_at, m.end_at, m.is_final, m.status, m.graph_event_id, m.graph_organizer_email,
                    s.reference, CONCAT(i.first_name, ' ', i.last_name) AS intern_name,
                    COALESCE(o.email, o.username) AS organizer_email, COALESCE(sv.email, sv.username) AS supervisor_email
             FROM dbo.internship_meetings m WITH (UPDLOCK, ROWLOCK)
-            JOIN dbo.internships s ON s.id = m.internship_id
-            JOIN dbo.interns i ON i.id = s.intern_id
-            JOIN dbo.Users o ON o.id = m.organizer_user_id
-            JOIN dbo.Users sv ON sv.id = s.supervisor_user_id
+            JOIN dbo.internships s WITH (NOLOCK) ON s.id = m.internship_id
+            JOIN dbo.interns i WITH (NOLOCK) ON i.id = s.intern_id
+            JOIN dbo.Users o WITH (NOLOCK) ON o.id = m.organizer_user_id
+            JOIN dbo.Users sv WITH (NOLOCK) ON sv.id = s.supervisor_user_id
             WHERE m.id = ?""";
     static final String STATUS_SQL =
             "UPDATE dbo.internship_meetings SET sync_status = ?, sync_error = ?, updated_at = SYSDATETIMEOFFSET() WHERE id = ?";

@@ -52,21 +52,27 @@ public class InternshipMeeting {
     @Column(name = "organizer_user_id", nullable = false)
     private Long organizerUserId;
 
-    @Column(name = "graph_event_id", length = 255, columnDefinition = "nvarchar(255)")
+    // ── Colonnes de synchronisation Teams : LECTURE SEULE pour JPA ──────────────────────────────────────────
+    // Écrites uniquement par MeetingSync (UPDATE ciblés en JDBC, ligne verrouillée). Une entité chargée avant la
+    // réponse de Graph puis sauvée (replanification, réunion de clôture recalculée, annulation, relance) ne doit
+    // jamais les écraser avec des valeurs périmées — sinon l'identifiant de l'événement Teams est perdu.
+    // À l'insertion, sync_status prend le défaut 'PENDING' de V157.
+
+    @Column(name = "graph_event_id", length = 255, columnDefinition = "nvarchar(255)", insertable = false, updatable = false)
     private String graphEventId;
 
-    @Column(name = "graph_organizer_email", length = 255, columnDefinition = "nvarchar(255)")
+    @Column(name = "graph_organizer_email", length = 255, columnDefinition = "nvarchar(255)", insertable = false, updatable = false)
     private String graphOrganizerEmail;
 
-    @Column(name = "join_url", length = 1000, columnDefinition = "nvarchar(1000)")
+    @Column(name = "join_url", length = 1000, columnDefinition = "nvarchar(1000)", insertable = false, updatable = false)
     private String joinUrl;
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
-    @Column(name = "sync_status", nullable = false, length = 10, columnDefinition = "nvarchar(10)")
+    @Column(name = "sync_status", nullable = false, length = 10, columnDefinition = "nvarchar(10)", insertable = false, updatable = false)
     private MeetingSyncStatus syncStatus = MeetingSyncStatus.PENDING;
 
-    @Column(name = "sync_error", length = 500, columnDefinition = "nvarchar(500)")
+    @Column(name = "sync_error", length = 500, columnDefinition = "nvarchar(500)", insertable = false, updatable = false)
     private String syncError;
 
     @Column(name = "postponed_from", columnDefinition = "DATETIMEOFFSET(6)")

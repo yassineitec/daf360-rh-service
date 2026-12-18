@@ -48,6 +48,7 @@ class InternMeetingServiceTest {
 
     /** In-memory internship_meetings. */
     List<InternshipMeeting> db = new ArrayList<>();
+    Map<Long, MeetingSync.GraphRef> dbGraph = new HashMap<>();
     long nextId = 100;
     Intern intern;
     Internship stage;
@@ -81,6 +82,15 @@ class InternMeetingServiceTest {
         when(meetingRepo.findByIdForUpdate(anyLong())).thenAnswer(inv -> byId(inv.getArgument(0)));
         when(meetingRepo.findById(anyLong())).thenAnswer(inv -> byId(inv.getArgument(0)));
         when(meetingRepo.findInternshipIdById(anyLong())).thenAnswer(inv -> byId(inv.getArgument(0)).map(InternshipMeeting::getInternshipId));
+        // Colonnes Teams « en base » : par défaut celles de l'entité en mémoire ; dbGraph simule une écriture de MeetingSync
+        // arrivée APRÈS le chargement de l'entité.
+        when(jdbc.query(eq(InternMeetingService.GRAPH_REF_SQL), any(org.springframework.jdbc.core.RowMapper.class), anyLong()))
+                .thenAnswer(inv -> {
+                    Long id = inv.getArgument(2);
+                    MeetingSync.GraphRef r = dbGraph.containsKey(id) ? dbGraph.get(id)
+                            : byId(id).map(m -> new MeetingSync.GraphRef(m.getGraphOrganizerEmail(), m.getGraphEventId())).orElse(null);
+                    return r == null ? List.of() : List.of(r);
+                });
         when(planRepo.save(any())).thenAnswer(inv -> { InternshipMeetingPlan p = inv.getArgument(0); p.setId(900L); return p; });
     }
 
@@ -775,5 +785,40 @@ class InternMeetingServiceTest {
         assertThat(out).containsExactlyInAnyOrderEntriesOf(Map.of(50L, 2, 51L, 1));
         verify(jdbc).query(contains("internship_id IN (50,51)"), any(org.springframework.jdbc.core.RowCallbackHandler.class), eq(NOW));
         assertThat(service.pendingFeedbackCounts(List.of())).isEmpty();
+    }
+
+    // ══ E2E : identifiants Teams perdus ══
+
+    @Test void cancel_usesTheCurrentEventIdFromTheDatabase_notTheStaleEntity() {
+        // Entité chargée AVANT que MeetingSync écrive l'identifiant de l'événement (poussée asynchrone).
+        InternshipMeeting stale = existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
+        existing(2, 2, "2027-01-11T09:00:00Z", MeetingStatus.PLANNED).setIsFinal(true);
+        assertThat(stale.getGraphEventId()).isNull();
+        dbGraph.put(1L, new MeetingSync.GraphRef("rh@arx.ing", "ev9"));
+        service.cancel(1L, null, ME);
+        assertThat(cancelledRefs()).containsExactly(new MeetingSync.GraphRef("rh@arx.ing", "ev9"));
+        verify(jdbc).query(eq(InternMeetingService.GRAPH_REF_SQL), any(org.springframework.jdbc.core.RowMapper.class), eq(1L));
+        assertThat(InternMeetingService.GRAPH_REF_SQL).contains("WITH (UPDLOCK, ROWLOCK)");
+    }
+
+    @Test void replan_cancelsTheEventsKnownToTheDatabase() {
+        existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
+        dbGraph.put(1L, new MeetingSync.GraphRef("rh@arx.ing", "ev9"));
+        service.plan(50L, new PlanMeetingsRequest(MeetingFrequency.MONTHLY, t("2027-01-05T09:00:00Z"), 60, null), ME);
+        assertThat(cancelledRefs()).containsExactly(new MeetingSync.GraphRef("rh@arx.ing", "ev9"));
+    }
+
+    @Test void teamsColumns_areNeverWrittenByJpa() throws Exception {
+        // Une entité périmée sauvée (replanification, clôture recalculée, annulation, relance) ne peut plus écraser
+        // ce que MeetingSync a écrit : Hibernate exclut ces colonnes de ses INSERT et UPDATE.
+        for (String f : List.of("graphEventId", "graphOrganizerEmail", "joinUrl", "syncStatus", "syncError")) {
+            jakarta.persistence.Column c = InternshipMeeting.class.getDeclaredField(f).getAnnotation(jakarta.persistence.Column.class);
+            assertThat(c.updatable()).as(f + " updatable").isFalse();
+            assertThat(c.insertable()).as(f + " insertable").isFalse();
+        }
+        for (String f : List.of("status", "isFinal", "startAt", "feedbackText", "lastReminderAt")) {
+            assertThat(InternshipMeeting.class.getDeclaredField(f).getAnnotation(jakarta.persistence.Column.class).updatable())
+                    .as(f).isTrue();
+        }
     }
 }

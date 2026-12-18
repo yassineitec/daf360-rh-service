@@ -518,7 +518,7 @@ public class InternMeetingService {
             OffsetDateTime start = z.toOffsetDateTime();
             out.add(meetingRepo.save(InternshipMeeting.builder().internshipId(internshipId).planId(planId).seq(++seq)
                     .startAt(start).endAt(start.plusMinutes(duration)).isFinal(false).status(MeetingStatus.PLANNED)
-                    .organizerUserId(callerId).syncStatus(MeetingSyncStatus.PENDING).reminderCount(0).createdBy(callerId).build()));
+                    .organizerUserId(callerId).reminderCount(0).createdBy(callerId).build()));
         }
         return out;
     }
@@ -533,8 +533,21 @@ public class InternMeetingService {
         m.setUpdatedBy(callerId);
         m.setUpdatedAt(now);
         meetingRepo.save(m);
-        return m.getGraphEventId() != null && m.getGraphOrganizerEmail() != null
-                ? List.of(new MeetingSync.GraphRef(m.getGraphOrganizerEmail(), m.getGraphEventId())) : List.of();
+        return currentGraphRef(m.getId());
+    }
+
+    /**
+     * Identifiant d'événement Teams ACTUEL, relu en base (jamais celui de l'entité, peut-être chargée avant la réponse
+     * de Graph). UPDLOCK : si une poussée est en cours sur cette réunion, on attend qu'elle ait écrit son identifiant
+     * — et une poussée qui suit verra la réunion annulée et ne créera rien.
+     */
+    public static final String GRAPH_REF_SQL =
+            "SELECT graph_organizer_email, graph_event_id FROM dbo.internship_meetings WITH (UPDLOCK, ROWLOCK) WHERE id = ?";
+
+    private List<MeetingSync.GraphRef> currentGraphRef(Long meetingId) {
+        return jdbc.query(GRAPH_REF_SQL, (rs, n) -> new MeetingSync.GraphRef(rs.getString("graph_organizer_email"),
+                        rs.getString("graph_event_id")), meetingId).stream()
+                .filter(r -> r.eventId() != null && r.organizerEmail() != null).toList();
     }
 
     /** is_final = la dernière non annulée ; renvoie les réunions dont le drapeau a changé (titre Teams à refaire). */
