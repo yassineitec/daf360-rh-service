@@ -45,6 +45,19 @@ public final class MeetingRules {
                 .orElse(internshipEnd.plusDays(1).atStartOfDay(zone).toOffsetDateTime());
     }
 
+    /**
+     * Borne inférieure EXCLUSIVE du nouveau début d'une réunion reportée : fin de la réunion précédente non annulée
+     * (null s'il n'y en a pas) — un report ne réordonne jamais les réunions.
+     */
+    public static OffsetDateTime postponeLowerBound(InternshipMeeting m, List<InternshipMeeting> all) {
+        return all.stream()
+                .filter(x -> x.getStatus() != MeetingStatus.CANCELLED && !Objects.equals(x.getId(), m.getId()))
+                .filter(x -> x.getStartAt().isBefore(m.getStartAt()))
+                .map(InternshipMeeting::getEndAt)
+                .max(Comparator.naturalOrder())
+                .orElse(null);
+    }
+
     /** La réunion de clôture : la dernière non annulée (null s'il n'y en a pas). */
     public static Long finalId(List<InternshipMeeting> all) {
         return all.stream().filter(x -> x.getStatus() != MeetingStatus.CANCELLED)
@@ -57,7 +70,16 @@ public final class MeetingRules {
      * calendaire du pays, à partir de 9 h (heure du pays).
      */
     public static boolean reminderDue(InternshipMeeting m, Instant now, ZoneId zone) {
-        if (m.getFeedbackAt() != null || m.getStatus() == MeetingStatus.CANCELLED) return false;
+        return reminderDue(m, now, zone, false);
+    }
+
+    /**
+     * Idem ; {@code questionnaireMissing} : réunion de clôture dont le retour est donné mais pas le questionnaire encadrant
+     * (réunion de clôture déplacée après coup) — la relance continue jusqu'au questionnaire.
+     */
+    public static boolean reminderDue(InternshipMeeting m, Instant now, ZoneId zone, boolean questionnaireMissing) {
+        if (m.getStatus() == MeetingStatus.CANCELLED) return false;
+        if (m.getFeedbackAt() != null && !questionnaireMissing) return false;
         if (m.getLastReminderAt() == null) return !now.isBefore(m.getEndAt().toInstant().plus(FIRST_REMINDER_DELAY));
         ZonedDateTime local = now.atZone(zone);
         LocalDate last = m.getLastReminderAt().atZoneSameInstant(zone).toLocalDate();

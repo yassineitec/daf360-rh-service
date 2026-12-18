@@ -24,7 +24,8 @@ class MeetingSyncTest {
 
     GraphCalendarService graph = mock(GraphCalendarService.class);
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    MeetingSync sync = new MeetingSync(graph, jdbc, mock(PlatformTransactionManager.class));
+    PlatformTransactionManager txManager = mock(PlatformTransactionManager.class);
+    MeetingSync sync = new MeetingSync(graph, jdbc, txManager);
 
     static MeetingSync.Row row(boolean isFinal, String status, String eventId, String graphOrganizer, String organizerEmail) {
         return new MeetingSync.Row(5L, 2, START, START.plusHours(1), isFinal, status, eventId, graphOrganizer,
@@ -126,5 +127,52 @@ class MeetingSyncTest {
     @Test void cancelAfterCommit_withoutTransaction_runsAtOnce() {
         sync.cancelAfterCommit(List.of(new MeetingSync.GraphRef("rh@arx.ing", "ev1")), "motif");
         verify(graph).cancelEvent("rh@arx.ing", "ev1", "motif");
+    }
+
+    @Test void load_locksTheMeetingRow_insideANewTransaction() {
+        org.assertj.core.api.Assertions.assertThat(MeetingSync.LOAD_SQL).contains("internship_meetings m WITH (UPDLOCK, ROWLOCK)");
+        loads(row(false, "PLANNED", null, null, "rh@arx.ing"));
+        when(graph.createEvent(any(), any(), any(), any(), any(), any())).thenReturn(Optional.empty());
+        sync.push(5L);
+        org.mockito.InOrder order = inOrder(txManager, jdbc);
+        order.verify(txManager).getTransaction(argThat(d -> d.getPropagationBehavior()
+                == org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        order.verify(jdbc).query(eq(MeetingSync.LOAD_SQL), any(RowMapper.class), eq(5L));
+        order.verify(jdbc).update(MeetingSync.STATUS_SQL, "FAILED", MeetingSync.CREATE_FAILED, 5L);
+        order.verify(txManager).commit(any());
+    }
+
+    @Test @SuppressWarnings("unchecked") void twoPushes_ofTheSameMeeting_createOnlyOneEvent() {
+        // La 2e poussée attend le verrou de la 1re puis relit la ligne : l'identifiant d'événement y est.
+        when(jdbc.query(eq(MeetingSync.LOAD_SQL), any(RowMapper.class), eq(5L)))
+                .thenReturn(List.of(row(false, "PLANNED", null, null, "rh@arx.ing")))
+                .thenReturn(List.of(row(false, "PLANNED", "ev1", "rh@arx.ing", "rh@arx.ing")));
+        when(graph.createEvent(any(), any(), any(), any(), any(), any()))
+                .thenReturn(Optional.of(new CreatedEvent("ev1", "https://teams/x")));
+        when(graph.updateEvent(any(), any(), any(), any(), any(), any(), any())).thenReturn(UpdateOutcome.SUCCESS);
+        sync.push(5L);
+        sync.push(5L);
+        verify(graph, times(1)).createEvent(any(), any(), any(), any(), any(), any());
+        verify(graph, times(1)).updateEvent(eq("rh@arx.ing"), eq("ev1"), any(), any(), any(), any(), any());
+    }
+
+    @Test void unexpectedError_marksFailedInAFreshTransaction() {
+        when(jdbc.query(eq(MeetingSync.LOAD_SQL), any(RowMapper.class), eq(5L))).thenThrow(new RuntimeException("deadlock"));
+        sync.push(5L);
+        verify(jdbc).update(MeetingSync.STATUS_SQL, "FAILED", MeetingSync.CREATE_FAILED, 5L);
+        verify(txManager).rollback(any());
+    }
+
+    @Test void cancelAsync_oneFailureDoesNotStopTheOthers() {
+        doThrow(new RuntimeException("x")).when(graph).cancelEvent("rh@arx.ing", "ev1", "m");
+        sync.cancelAsync(List.of(new MeetingSync.GraphRef("rh@arx.ing", "ev1"), new MeetingSync.GraphRef("rh@arx.ing", "ev2")), "m");
+        verify(graph).cancelEvent("rh@arx.ing", "ev2", "m");
+    }
+
+    @Test void asyncEntryPoints_areAnnotated() throws Exception {
+        org.assertj.core.api.Assertions.assertThat(MeetingSync.class.getMethod("pushAsync", List.class)
+                .isAnnotationPresent(org.springframework.scheduling.annotation.Async.class)).isTrue();
+        org.assertj.core.api.Assertions.assertThat(MeetingSync.class.getMethod("cancelAsync", List.class, String.class)
+                .isAnnotationPresent(org.springframework.scheduling.annotation.Async.class)).isTrue();
     }
 }

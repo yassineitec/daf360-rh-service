@@ -74,4 +74,20 @@ class MeetingRulesTest {
         var y = m(2, "2026-12-18T09:00:00Z", MeetingStatus.CANCELLED);
         assertThat(MeetingRules.reminderDue(y, i("2026-12-20T09:00:00Z"), TUNIS)).isFalse();
     }
+
+    @Test void postponeLowerBound_isTheEndOfThePreviousNonCancelledMeeting() {
+        var a = m(1, "2027-01-04T09:00:00Z", MeetingStatus.DONE);
+        var b = m(2, "2027-01-11T09:00:00Z", MeetingStatus.CANCELLED);
+        var c = m(3, "2027-01-18T09:00:00Z", MeetingStatus.PLANNED);
+        assertThat(MeetingRules.postponeLowerBound(c, List.of(a, b, c))).isEqualTo(utc("2027-01-04T10:00:00Z"));
+        assertThat(MeetingRules.postponeLowerBound(a, List.of(a, b, c))).isNull();
+    }
+    @Test void commentedFinalMeeting_withMissingQuestionnaire_isStillReminded() {
+        var x = m(1, "2026-12-18T09:00:00Z", MeetingStatus.DONE);
+        x.setFeedbackAt(utc("2026-12-18T10:30:00Z"));
+        assertThat(MeetingRules.reminderDue(x, i("2026-12-18T11:00:00Z"), TUNIS, true)).isTrue();
+        assertThat(MeetingRules.reminderDue(x, i("2026-12-18T11:00:00Z"), TUNIS, false)).isFalse();
+        x.setStatus(MeetingStatus.CANCELLED);
+        assertThat(MeetingRules.reminderDue(x, i("2026-12-18T11:00:00Z"), TUNIS, true)).isFalse();
+    }
 }

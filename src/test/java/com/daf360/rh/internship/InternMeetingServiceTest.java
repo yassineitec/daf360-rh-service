@@ -356,7 +356,7 @@ class InternMeetingServiceTest {
         as("RH_VIEW_INTERNS");
         InternshipMeeting m1 = existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
         service.list(50L);
-        verify(mapper).toDtos(List.of(m1), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant());
+        verify(mapper).toDtos(List.of(m1), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false);
     }
 
     @Test void list_withoutReadCode_is403_outOfScope_is404() {
@@ -391,8 +391,9 @@ class InternMeetingServiceTest {
         existing(1, 1, "2026-12-10T09:00:00Z", MeetingStatus.DONE);
         existing(2, 2, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
         existing(3, 3, "2027-01-11T09:00:00Z", MeetingStatus.CANCELLED);
-        service.supervisorChanged(50L);
+        service.supervisorChanged(intern, stage, ME);
         verify(sync).pushAfterCommit(List.of(2L));
+        verify(notifier).planned(intern, stage, List.of(byId(2L).orElseThrow()), ME);   // M4 : prévient le nouvel encadrant
     }
 
     // ══ Task 5 : encadrant ══
@@ -409,7 +410,7 @@ class InternMeetingServiceTest {
     @Test void myMeetings_onlyForTheSupervisor() {
         twoMeetings();
         service.myMeetings(50L, SUP);
-        verify(mapper).toDtos(List.of(m1, m2), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant());
+        verify(mapper).toDtos(List.of(m1, m2), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false);
         fails(() -> service.myMeetings(50L, 21L), ErrorCode.INTERNSHIP_NOT_FOUND);
     }
 
@@ -556,6 +557,8 @@ class InternMeetingServiceTest {
 
     // ══ Task 6 : relances ══
 
+    static InternMeetingService.ReminderCandidate rc(long id) { return new InternMeetingService.ReminderCandidate(id, 50L, 5L, false); }
+
     InternshipMeeting ended() {
         return existing(1, 1, "2026-12-18T09:00:00Z", MeetingStatus.DONE);   // fin 10:00Z
     }
@@ -563,7 +566,7 @@ class InternMeetingServiceTest {
     @Test void remind_due_recordsTheAttemptAndNotifiesTheSupervisor() {
         InternshipMeeting m = ended();
         now("2026-12-18T11:00:00Z");
-        assertThat(service.remind(1L)).isTrue();
+        assertThat(service.remind(rc(1L))).isTrue();
         assertThat(m.getLastReminderAt()).isEqualTo(t("2026-12-18T11:00:00Z"));
         assertThat(m.getReminderCount()).isEqualTo(1);
         verify(meetingRepo).save(m);
@@ -573,7 +576,7 @@ class InternMeetingServiceTest {
     @Test void remind_notDueYet_doesNothing() {
         ended();
         now("2026-12-18T10:30:00Z");
-        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
         verify(meetingRepo, never()).save(any());
         verifyNoInteractions(notifier);
     }
@@ -583,9 +586,9 @@ class InternMeetingServiceTest {
         m.setLastReminderAt(t("2026-12-18T11:00:00Z"));
         m.setReminderCount(1);
         now("2026-12-19T07:59:00Z");
-        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
         now("2026-12-19T08:00:00Z");
-        assertThat(service.remind(1L)).isTrue();
+        assertThat(service.remind(rc(1L))).isTrue();
         assertThat(m.getReminderCount()).isEqualTo(2);
     }
 
@@ -593,17 +596,17 @@ class InternMeetingServiceTest {
         InternshipMeeting m = ended();
         now("2026-12-19T08:00:00Z");
         m.setFeedbackAt(t("2026-12-18T12:00:00Z"));
-        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
         m.setFeedbackAt(null);
         m.setStatus(MeetingStatus.CANCELLED);
-        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
         m.setStatus(MeetingStatus.DONE);
         stage.setManualStatus(InternshipManualStatus.CANCELLED);
-        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
         stage.setManualStatus(null);
         intern.setArchived(true);
-        assertThat(service.remind(1L)).isFalse();
-        assertThat(service.remind(999L)).isFalse();
+        assertThat(service.remind(rc(1L))).isFalse();
+        assertThat(service.remind(rc(999L))).isFalse();
         verify(meetingRepo, never()).save(any());
         verifyNoInteractions(notifier);
     }
@@ -612,7 +615,7 @@ class InternMeetingServiceTest {
         ended();
         stage.setClosed(true);
         now("2026-12-18T11:00:00Z");
-        assertThat(service.remind(1L)).isTrue();
+        assertThat(service.remind(rc(1L))).isTrue();
     }
 
     @Test void markDone_passesNow() {
@@ -621,8 +624,11 @@ class InternMeetingServiceTest {
     }
 
     @Test void reminderCandidates_cutoffIsOneHourAgo() {
-        when(meetingRepo.reminderCandidates(t("2026-12-18T07:00:00Z"))).thenReturn(List.of(1L, 2L));
-        assertThat(service.reminderCandidates()).containsExactly(1L, 2L);
+        service.reminderCandidates();
+        verify(jdbc).query(eq(InternMeetingService.REMINDER_SQL), any(org.springframework.jdbc.core.RowMapper.class),
+                eq(t("2026-12-18T07:00:00Z")));
+        assertThat(InternMeetingService.REMINDER_SQL).contains("u.isActive = 1").contains("i.archived = 0")
+                .contains("m.feedback_at IS NULL").contains("m.is_final = 1").contains("a.audience = 'SUPERVISOR'");
     }
 
     // ══ Task 7 : calendrier du shell ══
@@ -642,5 +648,132 @@ class InternMeetingServiceTest {
         fails(() -> service.calendar(SUP, null, LocalDate.of(2027, 1, 1)), ErrorCode.INTERN_MEETING_INVALID);
         fails(() -> service.calendar(SUP, LocalDate.of(2027, 1, 1), null), ErrorCode.INTERN_MEETING_INVALID);
         verifyNoInteractions(jdbc);
+    }
+
+    // ══ Revue : corrections ══
+
+    // I1 — un report ne réordonne pas les réunions
+    @Test void postpone_beforeTheEndOfThePreviousMeeting_is400() {
+        twoMeetings();
+        fails(() -> service.postpone(2L, new PostponeRequest(t("2027-01-04T09:30:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "suivre la fin de la réunion précédente (le 04/01/2027 à 11:00)");
+        fails(() -> service.postpone(2L, new PostponeRequest(t("2027-01-04T10:00:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "réunion précédente");
+        service.postpone(2L, new PostponeRequest(t("2027-01-04T10:01:00Z"), "x"), SUP);
+        assertThat(m2.getStartAt()).isEqualTo(t("2027-01-04T10:01:00Z"));
+    }
+
+    @Test void postpone_beforeTheInternshipStart_is400() {
+        twoMeetings();
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-03T09:00:00Z"), "x"), SUP),
+                ErrorCode.INTERN_MEETING_INVALID, "précède le début du stage");
+    }
+
+    @Test void postpone_cancelledPreviousMeeting_isIgnoredForTheLowerBound() {
+        twoMeetings();
+        m1.setStatus(MeetingStatus.CANCELLED);
+        service.postpone(2L, new PostponeRequest(t("2027-01-04T09:30:00Z"), "x"), SUP);
+        assertThat(m2.getStatus()).isEqualTo(MeetingStatus.POSTPONED);
+    }
+
+    // I2 — période modifiée
+    @Test void periodChanged_cancelsUpcomingMeetingsOutsideTheNewPeriod_andMovesTheFinal() {
+        InternshipMeeting held = existing(1, 1, "2026-12-10T09:00:00Z", MeetingStatus.DONE);   // passée : jamais touchée
+        InternshipMeeting a = existing(2, 2, "2027-01-11T09:00:00Z", MeetingStatus.PLANNED);
+        InternshipMeeting b = existing(3, 3, "2027-03-15T09:00:00Z", MeetingStatus.PLANNED);
+        b.setIsFinal(true); b.setGraphEventId("ev3"); b.setGraphOrganizerEmail("rh@arx.ing");
+        stage.setActualEndDate(LocalDate.of(2027, 2, 28));
+        service.periodChanged(intern, stage, ME);
+        assertThat(held.getStatus()).isEqualTo(MeetingStatus.DONE);
+        assertThat(a.getStatus()).isEqualTo(MeetingStatus.PLANNED);
+        assertThat(b.getStatus()).isEqualTo(MeetingStatus.CANCELLED);
+        assertThat(b.getCancelReason()).isEqualTo("Hors de la nouvelle période du stage");
+        assertThat(a.getIsFinal()).isTrue();
+        assertThat(cancelledRefs()).containsExactly(new MeetingSync.GraphRef("rh@arx.ing", "ev3"));
+        assertThat(pushed()).containsExactly(2L);
+        assertThat(events()).extracting(InternshipHistory::getEvent).containsExactly(InternshipEvent.MEETING_CANCELLED);
+        assertThat(events().get(0).getDetails()).contains("hors de la nouvelle période").contains("04/01/2027 – 28/02/2027");
+    }
+
+    @Test void periodChanged_laterStart_cancelsEarlierMeetings_nothingOutside_writesNothing() {
+        InternshipMeeting a = existing(2, 2, "2027-01-11T09:00:00Z", MeetingStatus.PLANNED);
+        service.periodChanged(intern, stage, ME);
+        assertThat(events()).isEmpty();
+        verifyNoInteractions(sync);
+        stage.setStartDate(LocalDate.of(2027, 1, 12));
+        service.periodChanged(intern, stage, ME);
+        assertThat(a.getStatus()).isEqualTo(MeetingStatus.CANCELLED);
+    }
+
+    // M1 — questionnaire jamais perdu
+    @Test void feedback_onACommentedFinalMeeting_acceptsTheMissingQuestionnaireAlone() {
+        twoMeetings();
+        now("2027-01-11T10:01:00Z");
+        m2.setFeedbackText("déjà"); m2.setFeedbackBy(SUP); m2.setFeedbackAt(t("2027-01-11T10:00:30Z")); m2.setStatus(MeetingStatus.DONE);
+        List<AnswerRequest> answers = List.of(new AnswerRequest(40L, null, 4));
+        when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(true);
+        assertThat(service.feedback(2L, new FeedbackRequest(null, answers), SUP)).isEqualTo(50L);
+        verify(questionnaires).saveSupervisorAnswers(stage, m2, answers, SUP);
+        assertThat(m2.getFeedbackText()).isEqualTo("déjà");
+        assertThat(events()).extracting(InternshipHistory::getEvent).containsExactly(InternshipEvent.MEETING_FEEDBACK);
+        when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(false);
+        fails(() -> service.feedback(2L, new FeedbackRequest("x", answers), SUP), ErrorCode.INTERNSHIP_INVALID_TRANSITION, "déjà donné");
+    }
+
+    @Test void remind_commentedFinalMeeting_withMissingQuestionnaire_keepsReminding() {
+        InternshipMeeting m = ended();
+        m.setIsFinal(true);
+        m.setFeedbackAt(t("2026-12-18T10:30:00Z"));
+        now("2026-12-18T11:00:00Z");
+        when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(true);
+        assertThat(service.remind(new InternMeetingService.ReminderCandidate(1L, 50L, 5L, true))).isTrue();
+        verify(notifier).reminder(intern, stage, m);
+        when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(false);
+        now("2026-12-19T09:00:00Z");
+        assertThat(service.remind(new InternMeetingService.ReminderCandidate(1L, 50L, 5L, true))).isFalse();
+    }
+
+    @Test void list_flagsTheFinalMeetingWhoseQuestionnaireIsMissing() {
+        as("RH_VIEW_INTERNS");
+        InternshipMeeting fin = existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.DONE);
+        fin.setIsFinal(true); fin.setFeedbackAt(t("2027-01-04T11:00:00Z"));
+        when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(true);
+        service.list(50L);
+        verify(mapper).toDtos(List.of(fin), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), true);
+    }
+
+    // M6 — pas de verrou pour un autre que l'encadrant
+    @Test void postpone_byAnotherUser_takesNoLock() {
+        twoMeetings();
+        fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), 21L), ErrorCode.INTERN_MEETING_NOT_FOUND);
+        verify(internRepo, never()).findByIdForUpdate(any());
+        verify(internshipRepo, never()).findByIdForUpdate(any());
+        verify(meetingRepo, never()).findByIdForUpdate(any());
+    }
+
+    // M7 — resynchronisation d'une réunion terminée refusée
+    @Test void resync_endedMeeting_is422() {
+        existing(1, 1, "2026-12-17T09:00:00Z", MeetingStatus.DONE);
+        fails(() -> service.resync(1L, ME), ErrorCode.INTERNSHIP_INVALID_TRANSITION, "terminée");
+        verify(sync, never()).pushAfterCommit(any());
+    }
+
+    // Badge « retours attendus »
+    @Test void pendingFeedbackCounts_batchedForAllInternships() {
+        Internship other = Internship.builder().id(51L).internId(6L).build();
+        doAnswer(inv -> {
+            org.springframework.jdbc.core.RowCallbackHandler h = inv.getArgument(1);
+            java.sql.ResultSet rs = mock(java.sql.ResultSet.class);
+            when(rs.getLong("internship_id")).thenReturn(50L);
+            when(rs.getInt("n")).thenReturn(2);
+            h.processRow(rs);
+            return null;
+        }).when(jdbc).query(contains("feedback_at IS NULL"), any(org.springframework.jdbc.core.RowCallbackHandler.class), eq(NOW));
+        when(jdbc.queryForList(contains("is_final = 1"), eq(Long.class))).thenReturn(List.of(51L));
+        when(questionnaires.missingSupervisorAnswers(List.of(other))).thenReturn(Set.of(51L));
+        Map<Long, Integer> out = service.pendingFeedbackCounts(List.of(stage, other));
+        assertThat(out).containsExactlyInAnyOrderEntriesOf(Map.of(50L, 2, 51L, 1));
+        verify(jdbc).query(contains("internship_id IN (50,51)"), any(org.springframework.jdbc.core.RowCallbackHandler.class), eq(NOW));
+        assertThat(service.pendingFeedbackCounts(List.of())).isEmpty();
     }
 }

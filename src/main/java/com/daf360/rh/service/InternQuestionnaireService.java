@@ -8,12 +8,14 @@ import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.internship.InternAccess;
 import com.daf360.rh.internship.InternLookups;
+import com.daf360.rh.internship.InternshipClock;
 import com.daf360.rh.internship.QuestionnaireRules;
 import com.daf360.rh.repository.*;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Service;
@@ -54,6 +56,7 @@ public class InternQuestionnaireService {
     private final InternLookups lookups;
     private final JdbcTemplate jdbc;
     private final ObjectMapper json;
+    private final InternshipClock clock;
 
     // ── Administration ──────────────────────────────────────────────────────
 
@@ -65,7 +68,7 @@ public class InternQuestionnaireService {
     public QuestionSetDto create(QuestionSetRequest req, Long callerId) {
         Clean c = clean(req);
         assertNoActiveTwin(c, null);
-        InternQuestionSet set = setRepo.save(InternQuestionSet.builder().audience(c.audience()).typeValueId(c.typeId())
+        InternQuestionSet set = saveSet(InternQuestionSet.builder().audience(c.audience()).typeValueId(c.typeId())
                 .departmentId(c.departmentId()).label(c.label()).active(c.active()).createdBy(callerId).build());
         saveQuestions(set.getId(), c.questions());
         return one(set);
@@ -81,8 +84,8 @@ public class InternQuestionnaireService {
         set.setLabel(c.label());
         set.setActive(c.active());
         set.setUpdatedBy(callerId);
-        set.setUpdatedAt(OffsetDateTime.now());
-        setRepo.save(set);
+        set.setUpdatedAt(clock.now());
+        saveSet(set);
         questionRepo.deleteBySetId(id);              // les réponses déjà données gardent leur copie (FK ON DELETE SET NULL)
         saveQuestions(id, c.questions());
         return one(set);
@@ -121,11 +124,42 @@ public class InternQuestionnaireService {
         return true;
     }
 
-    /** Retour sur la réunion de clôture : questionnaire encadrant (s'il en existe un), rattaché à la réunion. */
+    /**
+     * Retour sur la réunion de clôture : questionnaire encadrant (s'il en existe un), rattaché à la réunion. Contrôle puis
+     * REMPLACE les réponses encadrant du stage (jamais de doublon si la réunion de clôture a changé entre-temps).
+     */
     public void saveSupervisorAnswers(Internship s, InternshipMeeting m, List<AnswerRequest> answers, Long callerId) {
         QuestionnaireDto q = applicable(QuestionAudience.SUPERVISOR, s.getTypeValueId(), s.getDepartmentId());
         if (q.setId() == null) return;
-        store(s.getId(), QuestionAudience.SUPERVISOR, m.getId(), QuestionnaireRules.validate(q.questions(), answers), callerId);
+        List<QuestionnaireRules.Validated> ok = QuestionnaireRules.validate(q.questions(), answers);   // avant toute écriture
+        answerRepo.deleteByInternshipIdAndAudience(s.getId(), QuestionAudience.SUPERVISOR);
+        store(s.getId(), QuestionAudience.SUPERVISOR, m.getId(), ok, callerId);
+    }
+
+    /** Questionnaire encadrant dû et pas encore rempli pour ce stage (voir {@link #missingSupervisorAnswers}). */
+    @Transactional(readOnly = true)
+    public boolean supervisorAnswersMissing(Internship s) {
+        return missingSupervisorAnswers(List.of(s)).contains(s.getId());
+    }
+
+    /**
+     * Parmi ces stages, ceux dont le questionnaire encadrant applicable (le plus spécifique) a au moins une question
+     * obligatoire et n'a encore aucune réponse. Trois requêtes quel que soit le nombre de stages.
+     */
+    @Transactional(readOnly = true)
+    public Set<Long> missingSupervisorAnswers(Collection<Internship> internships) {
+        if (internships == null || internships.isEmpty()) return Set.of();
+        List<InternQuestionSet> sets = setRepo.findByAudienceAndActiveTrue(QuestionAudience.SUPERVISOR);
+        if (sets.isEmpty()) return Set.of();
+        Set<Long> withRequired = questionRepo.findBySetIdInOrderBySetIdAscSortOrderAscIdAsc(
+                        sets.stream().map(InternQuestionSet::getId).toList()).stream()
+                .filter(q -> Boolean.TRUE.equals(q.getRequired())).map(InternQuestion::getSetId).collect(Collectors.toSet());
+        List<Internship> due = internships.stream().filter(s -> QuestionnaireRules.mostSpecific(sets, s.getTypeValueId(), s.getDepartmentId())
+                .map(x -> withRequired.contains(x.getId())).orElse(false)).toList();
+        if (due.isEmpty()) return Set.of();
+        Set<Long> answered = new HashSet<>(answerRepo.findInternshipIdsWithAnswers(
+                due.stream().map(Internship::getId).toList(), QuestionAudience.SUPERVISOR));
+        return due.stream().map(Internship::getId).filter(id -> !answered.contains(id)).collect(Collectors.toSet());
     }
 
     /** GET /internships/{id}/questionnaires — lecture RH + périmètre : réponses encadrant puis RH. */
@@ -195,15 +229,26 @@ public class InternQuestionnaireService {
         return new Clean(req.audience(), req.typeId(), req.departmentId(), label, req.active() == null || req.active(), out);
     }
 
+    /** L'index unique filtré de V157 tranche les créations simultanées : sa violation devient un 409 métier. */
+    private InternQuestionSet saveSet(InternQuestionSet set) {
+        try {
+            return setRepo.saveAndFlush(set);
+        } catch (DataIntegrityViolationException e) {
+            throw conflict();
+        }
+    }
+
+    private static AppException conflict() {
+        return new AppException(ErrorCode.INTERN_QUESTION_SET_CONFLICT,
+                "Un questionnaire actif existe déjà pour ce public, ce type de stage et ce département : désactivez-le d'abord");
+    }
+
     private void assertNoActiveTwin(Clean c, Long excludeId) {
         if (!c.active()) return;
         boolean twin = setRepo.findByAudienceAndActiveTrue(c.audience()).stream()
                 .anyMatch(s -> !Objects.equals(s.getId(), excludeId)
                         && Objects.equals(s.getTypeValueId(), c.typeId()) && Objects.equals(s.getDepartmentId(), c.departmentId()));
-        if (twin) {
-            throw new AppException(ErrorCode.INTERN_QUESTION_SET_CONFLICT,
-                    "Un questionnaire actif existe déjà pour ce public, ce type de stage et ce département : désactivez-le d'abord");
-        }
+        if (twin) throw conflict();
     }
 
     private void saveQuestions(Long setId, List<CleanQuestion> qs) {

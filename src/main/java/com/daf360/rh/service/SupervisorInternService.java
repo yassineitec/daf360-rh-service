@@ -34,11 +34,12 @@ public class SupervisorInternService {
     private final InternRepository internRepo;
     private final InternHistoryWriter history;
     private final InternMapper mapper;
+    private final InternMeetingService meetings;
 
     @Transactional(readOnly = true)
     public List<MyInternDto> list(Long callerId) {
         List<Internship> mine = internshipRepo.findBySupervisorUserIdOrderByStartDateDescIdDesc(callerId);
-        return mapper.myInterns(mine);
+        return mapper.myInterns(mine, meetings.pendingFeedbackCounts(mine));
     }
 
     @Transactional(readOnly = true)
@@ -46,7 +47,7 @@ public class SupervisorInternService {
         Internship s = internshipRepo.findById(internshipId)
                 .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId))
                 .orElseThrow(() -> notFound(internshipId));
-        return first(mapper.myInterns(List.of(s)), internshipId);
+        return first(mapper.myInterns(List.of(s), meetings.pendingFeedbackCounts(List.of(s))), internshipId);
     }
 
     public MyInternDto saveAppraisal(Long internshipId, String text, Long callerId) {
@@ -72,7 +73,7 @@ public class SupervisorInternService {
         internshipRepo.save(s);
         history.write(intern.getId(), s.getId(), InternshipEvent.SUPERVISOR_APPRAISAL,
                 t == null ? "Appréciation encadrant effacée" : "Appréciation encadrant saisie", callerId);
-        return first(mapper.myInterns(List.of(s)), internshipId);
+        return first(mapper.myInterns(List.of(s), meetings.pendingFeedbackCounts(List.of(s))), internshipId);
     }
 
     private static MyInternDto first(List<MyInternDto> list, Long internshipId) {

@@ -40,8 +40,9 @@ class InternQuestionnaireServiceTest {
     InternAccess access = new InternAccess(tenantService);
     InternLookups lookups = mock(InternLookups.class);
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    InternshipClock clock = mock(InternshipClock.class);
     InternQuestionnaireService service = new InternQuestionnaireService(setRepo, questionRepo, answerRepo, internRepo,
-            internshipRepo, access, lookups, jdbc, new ObjectMapper());
+            internshipRepo, access, lookups, jdbc, new ObjectMapper(), clock);
 
     Intern intern;
     Internship stage;
@@ -54,10 +55,11 @@ class InternQuestionnaireServiceTest {
         when(jdbc.queryForObject(InternQuestionnaireService.TYPE_SQL, Integer.class, 99L)).thenReturn(0);
         when(jdbc.queryForObject(InternQuestionnaireService.DEPT_SQL, Integer.class, DEV)).thenReturn(1);
         when(jdbc.queryForObject(InternQuestionnaireService.DEPT_SQL, Integer.class, 98L)).thenReturn(0);
-        when(setRepo.save(any())).thenAnswer(inv -> { InternQuestionSet s = inv.getArgument(0); if (s.getId() == null) s.setId(1L); return s; });
+        when(setRepo.saveAndFlush(any())).thenAnswer(inv -> { InternQuestionSet s = inv.getArgument(0); if (s.getId() == null) s.setId(1L); return s; });
         when(setRepo.findById(1L)).thenAnswer(inv -> Optional.of(InternQuestionSet.builder().id(1L).audience(QuestionAudience.SUPERVISOR)
                 .typeValueId(PFE).label("Ancien").active(true).createdBy(ME).build()));
         when(setRepo.findByAudienceAndActiveTrue(any())).thenReturn(List.of());
+        when(clock.now()).thenReturn(OffsetDateTime.parse("2026-12-18T09:00:00Z"));
         when(lookups.userNames(any())).thenReturn(Map.of(ME, "Rania RH"));
         when(lookups.listLabels(any())).thenReturn(Map.of(PFE, "PFE"));
 
@@ -99,7 +101,7 @@ class InternQuestionnaireServiceTest {
         QuestionSetDto dto = service.create(req(QuestionAudience.SUPERVISOR, PFE, null, " Clôture PFE ", null, THREE), ME);
 
         ArgumentCaptor<InternQuestionSet> set = ArgumentCaptor.forClass(InternQuestionSet.class);
-        verify(setRepo).save(set.capture());
+        verify(setRepo).saveAndFlush(set.capture());
         assertThat(set.getValue().getLabel()).isEqualTo("Clôture PFE");
         assertThat(set.getValue().getActive()).isTrue();
         assertThat(set.getValue().getTypeValueId()).isEqualTo(PFE);
@@ -120,15 +122,15 @@ class InternQuestionnaireServiceTest {
                 InternQuestionSet.builder().id(4L).audience(QuestionAudience.SUPERVISOR).typeValueId(PFE).active(true).build()));
         fails(() -> service.create(req(QuestionAudience.SUPERVISOR, PFE, null, "Doublon", true, THREE), ME),
                 ErrorCode.INTERN_QUESTION_SET_CONFLICT);
-        verify(setRepo, never()).save(any());
+        verify(setRepo, never()).saveAndFlush(any());
 
         service.create(req(QuestionAudience.SUPERVISOR, PFE, null, "Brouillon", false, THREE), ME);
-        verify(setRepo).save(any());
+        verify(setRepo).saveAndFlush(any());
         // Même type mais département différent : autre combinaison.
         service.create(req(QuestionAudience.SUPERVISOR, PFE, DEV, "Dev", true, THREE), ME);
         // Autre public : autre combinaison.
         service.create(req(QuestionAudience.HR, PFE, null, "RH", true, THREE), ME);
-        verify(setRepo, times(3)).save(any());
+        verify(setRepo, times(3)).saveAndFlush(any());
     }
 
     // ── 3. contrôles ──
@@ -153,7 +155,7 @@ class InternQuestionnaireServiceTest {
             fails(() -> service.create(r, ME), ErrorCode.INTERN_QUESTION_SET_INVALID);
         }
         fails(() -> service.create(null, ME), ErrorCode.INTERN_QUESTION_SET_INVALID);
-        verify(setRepo, never()).save(any());
+        verify(setRepo, never()).saveAndFlush(any());
         verify(questionRepo, never()).save(any());
     }
 
@@ -165,9 +167,10 @@ class InternQuestionnaireServiceTest {
         order.verify(questionRepo).deleteBySetId(1L);
         order.verify(questionRepo, times(2)).save(any());
         ArgumentCaptor<InternQuestionSet> set = ArgumentCaptor.forClass(InternQuestionSet.class);
-        verify(setRepo).save(set.capture());
+        verify(setRepo).saveAndFlush(set.capture());
         assertThat(set.getValue().getLabel()).isEqualTo("Nouveau");
         assertThat(set.getValue().getUpdatedBy()).isEqualTo(ME);
+        assertThat(set.getValue().getUpdatedAt()).isEqualTo(OffsetDateTime.parse("2026-12-18T09:00:00Z"));
         assertThat(savedQuestions()).extracting(InternQuestion::getLabel).containsExactly("A", "B");
     }
 
@@ -310,7 +313,40 @@ class InternQuestionnaireServiceTest {
         assertThat(c.getValue().getAudience()).isEqualTo(QuestionAudience.SUPERVISOR);
         assertThat(c.getValue().getAnswerNumber()).isEqualTo(4);
         assertThat(c.getValue().getAnsweredBy()).isEqualTo(20L);
+        verify(answerRepo).deleteByInternshipIdAndAudience(50L, QuestionAudience.SUPERVISOR);   // remplace, sans doublon
+    }
+
+    @Test void saveSupervisorAnswers_invalid_deletesNothing() {
+        when(setRepo.findByAudienceAndActiveTrue(QuestionAudience.SUPERVISOR)).thenReturn(List.of(
+                InternQuestionSet.builder().id(4L).audience(QuestionAudience.SUPERVISOR).label("PFE").active(true).build()));
+        when(questionRepo.findBySetIdOrderBySortOrderAscIdAsc(4L)).thenReturn(List.of(
+                question(40L, 4L, 1, "Autonomie", QuestionKind.RATING_1_5, null, true)));
+        fails(() -> service.saveSupervisorAnswers(stage, InternshipMeeting.builder().id(77L).build(), List.of(), 20L),
+                ErrorCode.INTERN_QUESTIONNAIRE_INCOMPLETE);
         verify(answerRepo, never()).deleteByInternshipIdAndAudience(any(), any());
+    }
+
+    @Test void missingSupervisorAnswers_mostSpecificSetWithARequiredQuestion_andNoAnswer() {
+        InternQuestionSet all = InternQuestionSet.builder().id(1L).audience(QuestionAudience.SUPERVISOR).label("Tous").active(true).build();
+        InternQuestionSet pfeOptional = InternQuestionSet.builder().id(4L).audience(QuestionAudience.SUPERVISOR).typeValueId(PFE)
+                .label("PFE").active(true).build();
+        when(setRepo.findByAudienceAndActiveTrue(QuestionAudience.SUPERVISOR)).thenReturn(List.of(all, pfeOptional));
+        when(questionRepo.findBySetIdInOrderBySetIdAscSortOrderAscIdAsc(any())).thenReturn(List.of(
+                question(10L, 1L, 1, "Bilan", QuestionKind.TEXT, null, true),
+                question(40L, 4L, 1, "Remarque", QuestionKind.TEXT, null, false)));
+        Internship pfe = stage;                                                                      // jeu 4 : tout facultatif
+        Internship other = Internship.builder().id(51L).typeValueId(8L).build();                     // jeu 1 : obligatoire
+        Internship answered = Internship.builder().id(52L).typeValueId(8L).build();
+        when(answerRepo.findInternshipIdsWithAnswers(any(), eq(QuestionAudience.SUPERVISOR))).thenReturn(List.of(52L));
+        assertThat(service.missingSupervisorAnswers(List.of(pfe, other, answered))).containsExactly(51L);
+        verify(answerRepo).findInternshipIdsWithAnswers(List.of(51L, 52L), QuestionAudience.SUPERVISOR);
+        assertThat(service.missingSupervisorAnswers(List.of())).isEmpty();
+    }
+
+    @Test void create_concurrentTwin_uniqueIndexViolation_is409() {
+        doThrow(new org.springframework.dao.DataIntegrityViolationException("UX_InternQuestionSets_Active")).when(setRepo).saveAndFlush(any());
+        fails(() -> service.create(req(QuestionAudience.SUPERVISOR, PFE, null, "X", true, THREE), ME), ErrorCode.INTERN_QUESTION_SET_CONFLICT);
+        verify(questionRepo, never()).save(any());
     }
 
     @Test void saveSupervisorAnswers_noQuestionnaire_storesNothing() {

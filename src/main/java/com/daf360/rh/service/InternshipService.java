@@ -117,6 +117,7 @@ public class InternshipService {
     public InternDossierDto updateInternship(Long internshipId, InternshipRequest req, Long callerId) {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
         Long supervisorBefore = c.s().getSupervisorUserId();
+        LocalDate startBefore = c.s().getStartDate(), endBefore = c.s().effectiveEndDate();
         List<String> changes = rules.applyInternship(c.s(), req, c.intern().getPaysId());
         assertNoOverlap(c.s(), c.s().getId());
         if (!changes.isEmpty()) {
@@ -124,7 +125,11 @@ public class InternshipService {
             history.write(c.intern().getId(), c.s().getId(), InternshipEvent.UPDATED, withNames(changes), callerId);
         }
         // V1.1 : nouvel encadrant → invitations Teams des réunions futures refaites (après le commit).
-        if (!Objects.equals(supervisorBefore, c.s().getSupervisorUserId())) meetings.supervisorChanged(c.s().getId());
+        if (!Objects.equals(supervisorBefore, c.s().getSupervisorUserId())) meetings.supervisorChanged(c.intern(), c.s(), callerId);
+        // V1.1 : période modifiée → réunions futures hors période annulées (Teams compris).
+        if (!Objects.equals(startBefore, c.s().getStartDate()) || !Objects.equals(endBefore, c.s().effectiveEndDate())) {
+            meetings.periodChanged(c.intern(), c.s(), callerId);
+        }
         return mapper.dossier(c.intern().getId());
     }
 
@@ -170,7 +175,7 @@ public class InternshipService {
         boolean answered = questionnaires.saveHrAnswers(c.s(), answers, callerId);   // refuse AVANT de clôturer
         c.s().setClosed(true);
         c.s().setClosedBy(callerId);
-        c.s().setClosedAt(OffsetDateTime.now());
+        c.s().setClosedAt(clock.now());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.CLOSED, "Stage clôturé (Terminé)", callerId);
         if (answered) {
@@ -207,6 +212,7 @@ public class InternshipService {
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.END_DATE_SET,
                 date == null ? "Date effective de fin effacée" : "Date effective de fin : " + date.format(DATE_FR), callerId);
+        meetings.periodChanged(c.intern(), c.s(), callerId);
         return mapper.dossier(c.intern().getId());
     }
 

@@ -109,7 +109,10 @@ public class InternMapper {
      * Self-Service encadrant : stagiaires chargés en lot, libellés en lots, statut Java avec la date du
      * jour du pays de chaque stagiaire. Appréciation modifiable tant que le dossier n'est pas archivé.
      */
-    public List<MyInternDto> myInterns(List<Internship> list) {
+    public List<MyInternDto> myInterns(List<Internship> list) { return myInterns(list, Map.of()); }
+
+    /** {@code pending} : retours attendus par stage (InternMeetingService.pendingFeedbackCounts). */
+    public List<MyInternDto> myInterns(List<Internship> list, Map<Long, Integer> pending) {
         if (list == null || list.isEmpty()) return List.of();
         Map<Long, Intern> interns = internRepo.findAllById(list.stream().map(Internship::getInternId).distinct().toList())
                 .stream().collect(Collectors.toMap(Intern::getId, x -> x, (a, b) -> a));
@@ -136,7 +139,8 @@ public class InternMapper {
                     get(lists, i.getStudyLevelValueId()), get(lists, s.getTypeValueId()), s.getSubject(),
                     get(depts, s.getDepartmentId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(),
                     InternshipStatusCalculator.of(s, today), s.getSupervisorAppraisal(), s.getSupervisorAppraisalAt(),
-                    archived, !archived && s.getManualStatus() != InternshipManualStatus.CANCELLED));
+                    archived, !archived && s.getManualStatus() != InternshipManualStatus.CANCELLED,
+                    pending == null ? 0 : pending.getOrDefault(s.getId(), 0)));
         }
         return out;
     }

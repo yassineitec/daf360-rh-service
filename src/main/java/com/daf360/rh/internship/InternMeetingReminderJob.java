@@ -25,11 +25,11 @@ public class InternMeetingReminderJob {
         try {
             int done = meetings.markDone();
             int sent = 0;
-            for (Long id : meetings.reminderCandidates()) {
+            for (InternMeetingService.ReminderCandidate c : meetings.reminderCandidates()) {
                 try {
-                    if (meetings.remind(id)) sent++;
+                    if (meetings.remind(c)) sent++;
                 } catch (RuntimeException e) {
-                    log.warn("Relance de la réunion de suivi {} impossible : {}", id, e.getMessage());
+                    log.warn("Relance de la réunion de suivi {} impossible : {}", c.meetingId(), e.getMessage());
                 }
             }
             if (done > 0 || sent > 0) log.info("Réunions de suivi : {} terminée(s), {} relance(s) envoyée(s)", done, sent);

@@ -40,7 +40,8 @@ class SupervisorInternServiceTest {
     InternshipClock clock = mock(InternshipClock.class);
     InternMapper mapper = new InternMapper(internRepo, internshipRepo, mock(InternDocumentRepository.class), historyRepo,
             lookups, clock, mock(InternshipCurrency.class));
-    SupervisorInternService service = new SupervisorInternService(internshipRepo, internRepo, history, mapper);
+    com.daf360.rh.service.InternMeetingService meetings = mock(com.daf360.rh.service.InternMeetingService.class);
+    SupervisorInternService service = new SupervisorInternService(internshipRepo, internRepo, history, mapper, meetings);
 
     Intern intern, archivedIntern;
     Internship mine, archivedOne;
@@ -150,5 +151,13 @@ class SupervisorInternServiceTest {
                 .hasMessageContaining("Stage annulé").extracting("errorCode").isEqualTo(ErrorCode.INTERNSHIP_INVALID_TRANSITION);
         verify(internshipRepo, never()).save(any());
         assertThat(service.list(SUP).get(0).appraisalEditable()).isFalse();
+    }
+
+    @Test void list_carriesThePendingFeedbackCount_fromOneBatchedCall() {
+        when(internshipRepo.findBySupervisorUserIdOrderByStartDateDescIdDesc(SUP)).thenReturn(List.of(mine, archivedOne));
+        when(meetings.pendingFeedbackCounts(List.of(mine, archivedOne))).thenReturn(java.util.Map.of(50L, 3));
+        List<MyInternDto> list = service.list(SUP);
+        assertThat(list).extracting(MyInternDto::pendingFeedbackCount).containsExactly(3, 0);
+        verify(meetings, times(1)).pendingFeedbackCounts(any());
     }
 }

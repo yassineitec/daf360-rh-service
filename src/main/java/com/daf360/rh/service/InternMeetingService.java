@@ -167,6 +167,9 @@ public class InternMeetingService {
         lockForWrite(internshipId);
         InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
         if (m.getStatus() == MeetingStatus.CANCELLED) throw transition("Réunion annulée : rien à synchroniser");
+        if (!m.getEndAt().toInstant().isAfter(clock.now().toInstant())) {
+            throw transition("Réunion terminée : la synchronisation Teams n'est plus utile");
+        }
         sync.pushAfterCommit(List.of(meetingId));
         return internshipId;
     }
@@ -189,11 +192,44 @@ public class InternMeetingService {
         sync.pushAfterCommit(push);
     }
 
-    /** Encadrant changé : les invitations des réunions futures sont refaites (participant). */
-    public void supervisorChanged(Long internshipId) {
+    /**
+     * Encadrant changé : les invitations Teams des réunions futures sont refaites (nouveau participant) et le nouvel
+     * encadrant reçoit INTERN_MEETING_PLANNED pour ces réunions.
+     */
+    public void supervisorChanged(Intern intern, Internship s, Long callerId) {
         Instant now = clock.now().toInstant();
-        sync.pushAfterCommit(meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId).stream()
-                .filter(m -> MeetingRules.upcoming(m, now)).map(InternshipMeeting::getId).toList());
+        List<InternshipMeeting> upcoming = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId()).stream()
+                .filter(m -> MeetingRules.upcoming(m, now)).toList();
+        if (upcoming.isEmpty()) return;
+        sync.pushAfterCommit(upcoming.stream().map(InternshipMeeting::getId).toList());
+        notifier.planned(intern, s, upcoming, callerId);
+    }
+
+    /**
+     * Période du stage modifiée (début, fin prévue, fin effective) : les réunions futures non tenues hors de la nouvelle
+     * période sont annulées (Teams compris), puis la réunion de clôture est recalculée.
+     */
+    public void periodChanged(Intern intern, Internship s, Long callerId) {
+        Instant now = clock.now().toInstant();
+        ZoneId zone = clock.zone(intern.getPaysId());
+        LocalDate start = s.getStartDate(), end = s.effectiveEndDate();
+        List<MeetingSync.GraphRef> refs = new ArrayList<>();
+        int n = 0;
+        for (InternshipMeeting m : meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId())) {
+            if (!MeetingRules.upcoming(m, now)) continue;
+            LocalDate day = m.getStartAt().atZoneSameInstant(zone).toLocalDate();
+            if ((start != null && day.isBefore(start)) || (end != null && day.isAfter(end))) {
+                refs.addAll(cancelOne(m, callerId, "Hors de la nouvelle période du stage"));
+                n++;
+            }
+        }
+        if (n == 0) return;
+        List<Long> push = recomputeFinal(s.getId(), callerId);
+        history.write(intern.getId(), s.getId(), InternshipEvent.MEETING_CANCELLED,
+                n + " réunion(s) de suivi future(s) annulée(s) : hors de la nouvelle période du stage ("
+                        + (start == null ? "?" : start.format(DATE_FR)) + " – " + (end == null ? "?" : end.format(DATE_FR)) + ")", callerId);
+        sync.cancelAfterCommit(refs, "Réunion de suivi de stage annulée (période du stage modifiée).");
+        sync.pushAfterCommit(push);
     }
 
     // ── Encadrant (aucune permission : l'affectation au stage suffit ; sinon « n'existe pas ») ──
@@ -221,7 +257,15 @@ public class InternMeetingService {
         OffsetDateTime start = req.startAt();
         if (!start.toInstant().isAfter(now)) throw invalid("La nouvelle date doit être dans le futur");
         if (start.toInstant().equals(m.getStartAt().toInstant())) throw invalid("La nouvelle date est identique à l'actuelle");
+        if (start.atZoneSameInstant(zone).toLocalDate().isBefore(c.s().getStartDate())) {
+            throw invalid("La nouvelle date précède le début du stage (" + c.s().getStartDate().format(DATE_FR) + ")");
+        }
         List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(c.s().getId());
+        OffsetDateTime floor = MeetingRules.postponeLowerBound(m, all);
+        if (floor != null && !start.isAfter(floor)) {
+            throw invalid("La nouvelle date doit suivre la fin de la réunion précédente (le "
+                    + floor.atZoneSameInstant(zone).format(DATE_TIME_FR) + ")");
+        }
         OffsetDateTime limit = MeetingRules.postponeLimit(m, all, c.s().effectiveEndDate(), zone);
         if (!start.isBefore(limit)) {
             boolean last = all.stream().noneMatch(x -> x.getStatus() != MeetingStatus.CANCELLED && !x.getId().equals(m.getId())
@@ -254,7 +298,20 @@ public class InternMeetingService {
         SCtx c = lockForSupervisor(meetingId, callerId);
         InternshipMeeting m = c.m();
         if (m.getStatus() == MeetingStatus.CANCELLED) throw transition("Réunion annulée : pas de retour à donner");
-        if (m.getFeedbackAt() != null) throw transition("Retour déjà donné pour cette réunion");
+        if (m.getFeedbackAt() != null) {
+            // Réunion de clôture déjà commentée (elle l'est devenue après coup) : seul le questionnaire manquant est accepté.
+            if (Boolean.TRUE.equals(m.getIsFinal()) && questionnaires.supervisorAnswersMissing(c.s())) {
+                questionnaires.saveSupervisorAnswers(c.s(), m, req == null ? null : req.answers(), callerId);
+                m.setUpdatedBy(callerId);
+                m.setUpdatedAt(clock.now());
+                meetingRepo.save(m);
+                history.write(c.intern().getId(), c.s().getId(), InternshipEvent.MEETING_FEEDBACK,
+                        "Questionnaire de clôture rempli par l'encadrant (" + MeetingNotifier.label(m) + ")", callerId);
+                notifier.feedbackGiven(c.intern(), c.s(), m, callerId);
+                return c.s().getId();
+            }
+            throw transition("Retour déjà donné pour cette réunion");
+        }
         if (m.getEndAt().toInstant().isAfter(clock.now().toInstant())) throw transition("La réunion n'est pas encore terminée");
         String text = req == null || req.text() == null ? "" : req.text().trim();
         if (text.isEmpty()) throw invalid("Votre retour est obligatoire");
@@ -291,6 +348,9 @@ public class InternMeetingService {
     /** Encadrant : stagiaire, stage, réunion verrouillés dans cet ordre ; pas son stage = 404 ; dossier archivé = 409. */
     private SCtx lockForSupervisor(Long meetingId, Long callerId) {
         Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        // Lecture simple d'abord : quelqu'un d'autre que l'encadrant ne prend aucun verrou.
+        internshipRepo.findById(internshipId).filter(x -> Objects.equals(x.getSupervisorUserId(), callerId))
+                .orElseThrow(() -> meetingNotFound(meetingId));
         Long internId = internshipRepo.findInternIdById(internshipId).orElseThrow(() -> meetingNotFound(meetingId));
         Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> meetingNotFound(meetingId));
         Internship s = internshipRepo.findByIdForUpdate(internshipId)
@@ -306,29 +366,89 @@ public class InternMeetingService {
 
     public int markDone() { return meetingRepo.markDone(clock.now()); }
 
+    /** Une réunion à relancer peut-être ; {@code questionnaireOnly} : retour donné, questionnaire de clôture manquant. */
+    public record ReminderCandidate(Long meetingId, Long internshipId, Long internId, boolean questionnaireOnly) {}
+
+    /**
+     * Candidats aux relances, en une requête : terminées avant maintenant − 1 h, non annulées, stage non annulé, dossier non
+     * archivé, encadrant encore actif ; sans retour, OU réunion de clôture commentée dont le questionnaire encadrant
+     * manque (un jeu actif peut s'appliquer et aucune réponse encadrant). Le « une par jour à partir de 9 h » et le
+     * questionnaire exact (jeu le plus spécifique) sont vérifiés dans {@link #remind}.
+     */
+    public static final String REMINDER_SQL = """
+            SELECT m.id, m.internship_id, s.intern_id, CASE WHEN m.feedback_at IS NULL THEN 0 ELSE 1 END AS questionnaire_only
+            FROM dbo.internship_meetings m
+            JOIN dbo.internships s ON s.id = m.internship_id
+            JOIN dbo.interns i ON i.id = s.intern_id
+            JOIN dbo.Users u ON u.id = s.supervisor_user_id AND u.isActive = 1
+            WHERE m.status <> 'CANCELLED' AND m.end_at <= ?
+              AND i.archived = 0 AND (s.manual_status IS NULL OR s.manual_status <> 'CANCELLED')
+              AND (m.feedback_at IS NULL
+                   OR (m.is_final = 1
+                       AND NOT EXISTS (SELECT 1 FROM dbo.intern_question_answers a
+                                       WHERE a.internship_id = m.internship_id AND a.audience = 'SUPERVISOR')
+                       AND EXISTS (SELECT 1 FROM dbo.intern_question_sets q
+                                   WHERE q.audience = 'SUPERVISOR' AND q.active = 1
+                                     AND (q.type_value_id IS NULL OR q.type_value_id = s.type_value_id)
+                                     AND (q.department_id IS NULL OR q.department_id = s.department_id))))
+            ORDER BY m.end_at, m.id""";
+
     @Transactional(readOnly = true)
-    public List<Long> reminderCandidates() { return meetingRepo.reminderCandidates(clock.now().minusHours(1)); }
+    public List<ReminderCandidate> reminderCandidates() {
+        return jdbc.query(REMINDER_SQL, (rs, n) -> new ReminderCandidate(rs.getLong("id"), rs.getLong("internship_id"),
+                rs.getLong("intern_id"), rs.getInt("questionnaire_only") == 1), clock.now().minusHours(1));
+    }
 
     /**
      * Relance l'encadrant si elle est due (MeetingRules.reminderDue, heure du pays du stagiaire). Stage et dossier lus SANS
      * verrou d'abord, puis seule la réunion est verrouillée : le job ne prend qu'un verrou, il ne peut pas s'interbloquer avec
      * un retour (stagiaire → stage → réunion). Chaque tentative est notée, livrée ou non (l'échec se retente le lendemain).
      */
-    public boolean remind(Long meetingId) {
-        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElse(null);
-        Internship s = internshipId == null ? null : internshipRepo.findById(internshipId).orElse(null);
-        Intern intern = s == null ? null : internRepo.findById(s.getInternId()).orElse(null);
+    public boolean remind(ReminderCandidate c) {
+        Internship s = internshipRepo.findById(c.internshipId()).orElse(null);
+        Intern intern = s == null ? null : internRepo.findById(c.internId()).orElse(null);
         if (intern == null || Boolean.TRUE.equals(intern.getArchived()) || s.getManualStatus() == InternshipManualStatus.CANCELLED) {
             return false;
         }
-        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElse(null);
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(c.meetingId()).orElse(null);
         OffsetDateTime now = clock.now();
-        if (m == null || !MeetingRules.reminderDue(m, now.toInstant(), clock.zone(intern.getPaysId()))) return false;
+        if (m == null) return false;
+        boolean questionnaireMissing = m.getFeedbackAt() != null && Boolean.TRUE.equals(m.getIsFinal())
+                && questionnaires.supervisorAnswersMissing(s);
+        if (!MeetingRules.reminderDue(m, now.toInstant(), clock.zone(intern.getPaysId()), questionnaireMissing)) return false;
         m.setLastReminderAt(now);
         m.setReminderCount(m.getReminderCount() == null ? 1 : m.getReminderCount() + 1);
         meetingRepo.save(m);
         notifier.reminder(intern, s, m);
         return true;
+    }
+
+    // ── Badge « retours attendus » de Mes stagiaires (batch, sans N+1) ──
+
+    /**
+     * Par stage : réunions terminées sans retour (non annulées), plus 1 si la réunion de clôture est commentée mais que le
+     * questionnaire encadrant manque. Deux requêtes SQL + le contrôle groupé des questionnaires, quel que soit le nombre de stages.
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, Integer> pendingFeedbackCounts(List<Internship> internships) {
+        if (internships == null || internships.isEmpty()) return Map.of();
+        String ids = internships.stream().map(Internship::getId).filter(Objects::nonNull).distinct()
+                .map(String::valueOf).collect(java.util.stream.Collectors.joining(","));   // identifiants Long seulement
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, Integer> out = new HashMap<>();
+        jdbc.query("SELECT internship_id, COUNT(*) AS n FROM dbo.internship_meetings WHERE internship_id IN (" + ids + ")"
+                        + " AND status <> 'CANCELLED' AND feedback_at IS NULL AND end_at <= ? GROUP BY internship_id",
+                (org.springframework.jdbc.core.RowCallbackHandler) rs -> out.merge(rs.getLong("internship_id"), rs.getInt("n"), Integer::sum),
+                clock.now());
+        Set<Long> finalCommented = new HashSet<>(jdbc.queryForList("SELECT DISTINCT internship_id FROM dbo.internship_meetings"
+                + " WHERE internship_id IN (" + ids + ") AND is_final = 1 AND status <> 'CANCELLED' AND feedback_at IS NOT NULL", Long.class));
+        if (!finalCommented.isEmpty()) {
+            for (Long id : questionnaires.missingSupervisorAnswers(
+                    internships.stream().filter(x -> finalCommented.contains(x.getId())).toList())) {
+                out.merge(id, 1, Integer::sum);
+            }
+        }
+        return out;
     }
 
     public static final String CALENDAR_SQL = """
@@ -436,8 +556,10 @@ public class InternMeetingService {
     }
 
     private List<MeetingDto> dtos(Internship s, Intern intern) {
-        return mapper.toDtos(meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId()), s.effectiveEndDate(),
-                clock.zone(intern.getPaysId()), clock.now().toInstant());
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId());
+        boolean finalCommented = all.stream().anyMatch(m -> Boolean.TRUE.equals(m.getIsFinal()) && m.getFeedbackAt() != null);
+        return mapper.toDtos(all, s.effectiveEndDate(), clock.zone(intern.getPaysId()), clock.now().toInstant(),
+                finalCommented && questionnaires.supervisorAnswersMissing(s));
     }
 
     private String local(OffsetDateTime t, Intern intern) { return t.atZoneSameInstant(clock.zone(intern.getPaysId())).format(DATE_TIME_FR); }

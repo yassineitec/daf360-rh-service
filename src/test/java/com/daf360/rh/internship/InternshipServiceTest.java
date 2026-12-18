@@ -302,13 +302,37 @@ class InternshipServiceTest {
             return List.of("Encadrant : #20 → #21");
         });
         service.updateInternship(50L, req(stage.getStartDate(), stage.getEndDate()), ME);
-        verify(meetings).supervisorChanged(50L);
+        verify(meetings).supervisorChanged(tnIntern, stage, ME);
+        verify(meetings, never()).periodChanged(any(), any(), any());
     }
 
     @Test void sameSupervisor_doesNotResyncMeetings() {
         when(rules.applyInternship(any(), any(), any())).thenReturn(List.of("Sujet : A → B"));
         service.updateInternship(50L, req(stage.getStartDate(), stage.getEndDate()), ME);
-        verify(meetings, never()).supervisorChanged(any());
+        verify(meetings, never()).supervisorChanged(any(), any(), any());
+    }
+
+    @Test void periodChange_cancelsMeetingsOutsideTheNewPeriod() {
+        service.updateInternship(50L, req(stage.getStartDate(), LocalDate.of(2027, 1, 15)), ME);
+        verify(meetings).periodChanged(tnIntern, stage, ME);
+    }
+
+    @Test void actualEndDate_cancelsMeetingsOutsideTheNewPeriod() {
+        service.setActualEndDate(50L, LocalDate.of(2026, 12, 15), ME);
+        verify(meetings).periodChanged(tnIntern, stage, ME);
+    }
+
+    @Test void actualEndDate_unchanged_touchesNoMeeting() {
+        stage.setActualEndDate(LocalDate.of(2026, 12, 15));
+        service.setActualEndDate(50L, LocalDate.of(2026, 12, 15), ME);
+        verifyNoInteractions(meetings);
+    }
+
+    @Test void close_usesTheInjectableClock() {
+        java.time.OffsetDateTime at = java.time.OffsetDateTime.parse("2026-12-18T09:00:00Z");
+        when(clock.now()).thenReturn(at);
+        service.close(50L, List.of(), ME);
+        assertThat(stage.getClosedAt()).isEqualTo(at);
     }
 
     @Test void cancel_fromCancelled_isInvalid() {

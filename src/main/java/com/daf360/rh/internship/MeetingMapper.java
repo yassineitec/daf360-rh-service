@@ -20,6 +20,12 @@ public class MeetingMapper {
     private final InternLookups lookups;
 
     public List<MeetingDto> toDtos(List<InternshipMeeting> all, LocalDate internshipEnd, ZoneId zone, Instant now) {
+        return toDtos(all, internshipEnd, zone, now, false);
+    }
+
+    /** {@code questionnaireMissing} : le questionnaire encadrant du stage est dû et pas rempli (réunion de clôture terminée). */
+    public List<MeetingDto> toDtos(List<InternshipMeeting> all, LocalDate internshipEnd, ZoneId zone, Instant now,
+                                   boolean questionnaireMissing) {
         if (all == null || all.isEmpty()) return List.of();
         Set<Long> ids = new HashSet<>();
         for (InternshipMeeting m : all) {
@@ -39,7 +45,9 @@ public class MeetingMapper {
                     m.getCancelReason(), get(names, m.getCancelledBy()), m.getCancelledAt(),
                     m.getFeedbackText(), get(names, m.getFeedbackBy()), m.getFeedbackAt(),
                     m.getReminderCount() == null ? 0 : m.getReminderCount(), m.getLastReminderAt(),
-                    upcoming, status == MeetingStatus.DONE && m.getFeedbackAt() == null, limit, zone.getId()));
+                    upcoming, status == MeetingStatus.DONE && m.getFeedbackAt() == null, limit, zone.getId(),
+                    upcoming ? MeetingRules.postponeLowerBound(m, all) : null,
+                    questionnaireMissing && Boolean.TRUE.equals(m.getIsFinal()) && status == MeetingStatus.DONE));
         }
         return out;
     }
