@@ -38,7 +38,7 @@ public class InternMapper {
     private final InternshipCurrency currency;
 
     public InternshipDto internship(Internship s, LocalDate today, Map<Long, String> users,
-                                    Map<Long, String> lists, Map<Long, String> depts) {
+                                    Map<Long, String> lists, Map<Long, String> depts, String timeZone) {
         return new InternshipDto(s.getId(), s.getInternId(), s.getReference(), s.getTypeValueId(), get(lists, s.getTypeValueId()),
                 s.getSubject(), s.getDepartmentId(), get(depts, s.getDepartmentId()), s.getSupervisorUserId(),
                 get(users, s.getSupervisorUserId()), s.getStartDate(), s.getEndDate(), s.getActualEndDate(), s.effectiveEndDate(),
@@ -48,7 +48,7 @@ public class InternMapper {
                 Boolean.TRUE.equals(s.getClosed()), get(users, s.getClosedBy()), s.getClosedAt(),
                 s.getHrAppraisal(), get(users, s.getHrAppraisalBy()), s.getHrAppraisalAt(),
                 s.getSupervisorAppraisal(), get(users, s.getSupervisorAppraisalBy()), s.getSupervisorAppraisalAt(),
-                get(users, s.getCreatedBy()), s.getCreatedAt());
+                get(users, s.getCreatedBy()), s.getCreatedAt(), timeZone);
     }
 
     public InternDocumentDto document(InternDocument d, Intern i, Map<Long, String> refs,
@@ -88,8 +88,10 @@ public class InternMapper {
         Map<Long, String> pays = lookups.paysNames(i.getPaysId() == null ? List.of() : List.of(i.getPaysId()));
         Map<Long, String> refs = stages.stream().collect(Collectors.toMap(Internship::getId, Internship::getReference, (a, b) -> a));
         LocalDate today = clock.today(i.getPaysId());
+        java.time.ZoneId zone = clock.zone(i.getPaysId());
+        String timeZone = zone == null ? null : zone.getId();
 
-        List<InternshipDto> internships = stages.stream().map(s -> internship(s, today, users, lists, depts)).toList();
+        List<InternshipDto> internships = stages.stream().map(s -> internship(s, today, users, lists, depts, timeZone)).toList();
         List<InternDocumentDto> documents = docs.stream().map(d -> document(d, i, refs, lists, users)).toList();
         List<InternHistoryEntryDto> entries = history.stream().map(h -> new InternHistoryEntryDto(h.getId(),
                 h.getInternshipId(), h.getInternshipId() == null ? null : get(refs, h.getInternshipId()), h.getEvent(),
