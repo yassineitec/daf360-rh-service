@@ -300,6 +300,35 @@ public class InternMeetingService {
         return new SCtx(intern, s, m);
     }
 
+    // ── Job (InternMeetingReminderJob) : une transaction par appel ──
+
+    public int markDone() { return meetingRepo.markDone(clock.now()); }
+
+    @Transactional(readOnly = true)
+    public List<Long> reminderCandidates() { return meetingRepo.reminderCandidates(clock.now().minusHours(1)); }
+
+    /**
+     * Relance l'encadrant si elle est due (MeetingRules.reminderDue, heure du pays du stagiaire). Stage et dossier lus SANS
+     * verrou d'abord, puis seule la réunion est verrouillée : le job ne prend qu'un verrou, il ne peut pas s'interbloquer avec
+     * un retour (stagiaire → stage → réunion). Chaque tentative est notée, livrée ou non (l'échec se retente le lendemain).
+     */
+    public boolean remind(Long meetingId) {
+        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElse(null);
+        Internship s = internshipId == null ? null : internshipRepo.findById(internshipId).orElse(null);
+        Intern intern = s == null ? null : internRepo.findById(s.getInternId()).orElse(null);
+        if (intern == null || Boolean.TRUE.equals(intern.getArchived()) || s.getManualStatus() == InternshipManualStatus.CANCELLED) {
+            return false;
+        }
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElse(null);
+        OffsetDateTime now = clock.now();
+        if (m == null || !MeetingRules.reminderDue(m, now.toInstant(), clock.zone(intern.getPaysId()))) return false;
+        m.setLastReminderAt(now);
+        m.setReminderCount(m.getReminderCount() == null ? 1 : m.getReminderCount() + 1);
+        meetingRepo.save(m);
+        notifier.reminder(intern, s, m);
+        return true;
+    }
+
     // ── Internes ────────────────────────────────────────────────────────────
 
     record Ctx(Intern intern, Internship s) {}

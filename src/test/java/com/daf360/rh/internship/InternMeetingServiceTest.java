@@ -552,4 +552,75 @@ class InternMeetingServiceTest {
         assertThat(service.myQuestionnaire(1L, SUP)).isEqualTo(QuestionnaireDto.none(QuestionAudience.SUPERVISOR));
         fails(() -> service.myQuestionnaire(2L, 21L), ErrorCode.INTERN_MEETING_NOT_FOUND);
     }
+
+    // ══ Task 6 : relances ══
+
+    InternshipMeeting ended() {
+        return existing(1, 1, "2026-12-18T09:00:00Z", MeetingStatus.DONE);   // fin 10:00Z
+    }
+
+    @Test void remind_due_recordsTheAttemptAndNotifiesTheSupervisor() {
+        InternshipMeeting m = ended();
+        now("2026-12-18T11:00:00Z");
+        assertThat(service.remind(1L)).isTrue();
+        assertThat(m.getLastReminderAt()).isEqualTo(t("2026-12-18T11:00:00Z"));
+        assertThat(m.getReminderCount()).isEqualTo(1);
+        verify(meetingRepo).save(m);
+        verify(notifier).reminder(intern, stage, m);
+    }
+
+    @Test void remind_notDueYet_doesNothing() {
+        ended();
+        now("2026-12-18T10:30:00Z");
+        assertThat(service.remind(1L)).isFalse();
+        verify(meetingRepo, never()).save(any());
+        verifyNoInteractions(notifier);
+    }
+
+    @Test void remind_secondDayAtNine() {
+        InternshipMeeting m = ended();
+        m.setLastReminderAt(t("2026-12-18T11:00:00Z"));
+        m.setReminderCount(1);
+        now("2026-12-19T07:59:00Z");
+        assertThat(service.remind(1L)).isFalse();
+        now("2026-12-19T08:00:00Z");
+        assertThat(service.remind(1L)).isTrue();
+        assertThat(m.getReminderCount()).isEqualTo(2);
+    }
+
+    @Test void remind_stops() {
+        InternshipMeeting m = ended();
+        now("2026-12-19T08:00:00Z");
+        m.setFeedbackAt(t("2026-12-18T12:00:00Z"));
+        assertThat(service.remind(1L)).isFalse();
+        m.setFeedbackAt(null);
+        m.setStatus(MeetingStatus.CANCELLED);
+        assertThat(service.remind(1L)).isFalse();
+        m.setStatus(MeetingStatus.DONE);
+        stage.setManualStatus(InternshipManualStatus.CANCELLED);
+        assertThat(service.remind(1L)).isFalse();
+        stage.setManualStatus(null);
+        intern.setArchived(true);
+        assertThat(service.remind(1L)).isFalse();
+        assertThat(service.remind(999L)).isFalse();
+        verify(meetingRepo, never()).save(any());
+        verifyNoInteractions(notifier);
+    }
+
+    @Test void remind_closedInternship_isStillReminded() {
+        ended();
+        stage.setClosed(true);
+        now("2026-12-18T11:00:00Z");
+        assertThat(service.remind(1L)).isTrue();
+    }
+
+    @Test void markDone_passesNow() {
+        when(meetingRepo.markDone(NOW)).thenReturn(3);
+        assertThat(service.markDone()).isEqualTo(3);
+    }
+
+    @Test void reminderCandidates_cutoffIsOneHourAgo() {
+        when(meetingRepo.reminderCandidates(t("2026-12-18T07:00:00Z"))).thenReturn(List.of(1L, 2L));
+        assertThat(service.reminderCandidates()).containsExactly(1L, 2L);
+    }
 }
