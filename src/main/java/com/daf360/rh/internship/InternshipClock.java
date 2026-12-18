@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.Collection;
@@ -29,9 +30,17 @@ public class InternshipClock {
     void setClock(Clock clock) { this.clock = clock; }
 
     public LocalDate today(Long paysId) {
-        ZoneId zone = paysId == null ? null : timezones.zoneFor(paysId);
-        return LocalDate.now(clock.withZone(zone != null ? zone : ZoneOffset.UTC));
+        return LocalDate.now(clock.withZone(zone(paysId)));
     }
+
+    /** Fuseau du pays (UTC si aucun) : la récurrence des réunions se calcule en heure murale du pays. */
+    public ZoneId zone(Long paysId) {
+        ZoneId zone = paysId == null ? null : timezones.zoneFor(paysId);
+        return zone != null ? zone : ZoneOffset.UTC;
+    }
+
+    /** Maintenant (instant), sur l'horloge injectable. */
+    public OffsetDateTime now() { return OffsetDateTime.now(clock).withOffsetSameInstant(ZoneOffset.UTC); }
 
     public String todayTable(Collection<Long> paysIds) {
         List<Long> ids = paysIds == null ? List.of() : paysIds.stream().filter(Objects::nonNull).distinct().toList();

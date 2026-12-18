@@ -42,4 +42,14 @@ class InternshipClockTest {
         assertThat(clock.todayTable(null)).isEqualTo(
                 "(VALUES (CAST(-1 AS bigint), CAST('2026-12-31' AS date))) AS d(pays_id, today)");
     }
+
+    @Test void zone_isTheCountryZoneOrUtc() {
+        assertThat(clock.zone(179L)).isEqualTo(ZoneId.of("Africa/Tunis"));
+        assertThat(clock.zone(999L)).isEqualTo(ZoneOffset.UTC);
+        assertThat(clock.zone(null)).isEqualTo(ZoneOffset.UTC);
+    }
+
+    @Test void now_isTheInjectedInstantInUtc() {
+        assertThat(clock.now()).isEqualTo(OffsetDateTime.parse("2026-12-31T22:30:00Z"));
+    }
 }
