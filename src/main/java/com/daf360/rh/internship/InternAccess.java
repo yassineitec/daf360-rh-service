@@ -16,7 +16,7 @@ import java.util.List;
  * Droits du module stages (design décision 3) : l'action doit être autorisée ET le stagiaire dans le
  * périmètre pays du rôle (TenantService.allows : un rôle « Tous les pays » couvre tout).
  * Hors périmètre, le dossier « n'existe pas » (404) ; dans le périmètre sans le droit : 403.
- * Lecture = l'un des quatre codes. Encadrant (Self-Service) : voir SupervisorInternService, aucun code.
+ * Lecture = l'un des cinq codes (V1.1 : RH_MANAGE_INTERN_MEETINGS ouvre aussi la consultation). Encadrant (Self-Service) : voir SupervisorInternService, aucun code.
  */
 @Component
 @RequiredArgsConstructor
@@ -26,7 +26,8 @@ public class InternAccess {
     public static final String MANAGE      = PermissionCatalog.RH_MANAGE_INTERNS;
     public static final String DELETE_DOCS = PermissionCatalog.RH_DELETE_INTERN_DOCUMENTS;
     public static final String END_DATE    = PermissionCatalog.RH_SET_INTERNSHIP_END_DATE;
-    public static final List<String> READ_CODES = List.of(VIEW, MANAGE, DELETE_DOCS, END_DATE);
+    public static final String MEETINGS    = PermissionCatalog.RH_MANAGE_INTERN_MEETINGS;
+    public static final List<String> READ_CODES = List.of(VIEW, MANAGE, DELETE_DOCS, END_DATE, MEETINGS);
 
     private final TenantService tenantService;
 

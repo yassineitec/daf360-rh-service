@@ -193,6 +193,8 @@ public final class PermissionCatalog {
     public static final String RH_DELETE_INTERN_DOCUMENTS   = "RH_DELETE_INTERN_DOCUMENTS";
     /** Saisir la date effective de fin d'un stage (§4.5 : RH ou Responsable RH). */
     public static final String RH_SET_INTERNSHIP_END_DATE   = "RH_SET_INTERNSHIP_END_DATE";
+    /** Planifier, ajouter, annuler et resynchroniser les réunions de suivi encadrant (Teams) — V157. */
+    public static final String RH_MANAGE_INTERN_MEETINGS    = "RH_MANAGE_INTERN_MEETINGS";
 
     // ── Temps de travail (régimes & pauses) ───────────────────────────────────
     public static final String ADMIN_REGIMES           = "ADMIN_REGIMES";
@@ -314,7 +316,8 @@ public final class PermissionCatalog {
                                                      RH_EDIT_MISSION, RH_VALIDATE_MISSION, RH_REFUSE_MISSION,
                                                      RH_POSTPONE_MISSION, RH_MANAGE_MISSION_BILLETERIE)),
         new PermGroup("Stages",              List.of(RH_VIEW_INTERNS, RH_MANAGE_INTERNS,
-                                                     RH_DELETE_INTERN_DOCUMENTS, RH_SET_INTERNSHIP_END_DATE)),
+                                                     RH_DELETE_INTERN_DOCUMENTS, RH_SET_INTERNSHIP_END_DATE,
+                                                     RH_MANAGE_INTERN_MEETINGS)),
         new PermGroup("Temps de travail",    List.of(ADMIN_REGIMES, ADMIN_BREAKS)),
         new PermGroup("Module IT",           List.of(IT_PROVISIONING, RH_VIEW_IT_ASSETS, RH_MANAGE_IT_ASSETS)),
         new PermGroup("Administration",      List.of(ADMIN_LISTS, ADMIN_NOTIFICATIONS, ADMIN_ROLES, ADMIN_SHAREPOINT, ADMIN_VIEW_AS_ROLE,

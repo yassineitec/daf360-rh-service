@@ -26,7 +26,9 @@ class InternAccessTest {
     static void as(String... a) { SecurityContextHolder.getContext().setAuthentication(new TestingAuthenticationToken("x", null, a)); }
     static Intern intern(long pays, boolean archived) { return Intern.builder().id(5L).paysId(pays).archived(archived).build(); }
 
-    @Test void read_anyOfTheFourCodes() {
+    @Test void read_anyOfTheFiveCodes() {
+        assertThat(InternAccess.READ_CODES).containsExactlyInAnyOrder("RH_VIEW_INTERNS", "RH_MANAGE_INTERNS",
+                "RH_DELETE_INTERN_DOCUMENTS", "RH_SET_INTERNSHIP_END_DATE", "RH_MANAGE_INTERN_MEETINGS");
         for (String code : InternAccess.READ_CODES) {
             as(code);
             assertThatCode(() -> access.requireRead(intern(TN, false))).doesNotThrowAnyException();

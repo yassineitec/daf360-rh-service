@@ -49,8 +49,9 @@ class InternshipServiceTest {
     InternLookups lookups = mock(InternLookups.class);
     InternshipCurrency currency = mock(InternshipCurrency.class);
     JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    com.daf360.rh.service.InternMeetingService meetings = mock(com.daf360.rh.service.InternMeetingService.class);
     InternshipService service = new InternshipService(internRepo, internshipRepo, rules, access, sequences, clock,
-            history, mapper, lookups, currency, tenantService, jdbc);
+            history, mapper, lookups, currency, tenantService, jdbc, meetings);
 
     Intern tnIntern, egIntern, archivedIntern;
     Internship stage;
@@ -205,7 +206,7 @@ class InternshipServiceTest {
         sequences = mock(InternSequenceService.class);
         when(sequences.next(InternSequenceService.Kind.INTERNSHIP, TN, 2026)).thenReturn("ST-TN-2026-002");
         service = new InternshipService(internRepo, internshipRepo, rules, access, sequences, clock,
-                history, mapper, lookups, currency, tenantService, jdbc);
+                history, mapper, lookups, currency, tenantService, jdbc, meetings);
         service.addInternship(5L, req(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 6, 30)), ME);
         ArgumentCaptor<Internship> cs = ArgumentCaptor.forClass(Internship.class);
         verify(internshipRepo).save(cs.capture());
@@ -276,6 +277,37 @@ class InternshipServiceTest {
         service.cancel(50L, "abandon", ME);
         assertThat(stage.getManualStatus()).isEqualTo(InternshipManualStatus.CANCELLED);
         assertThat(lastEvent().getDetails()).isEqualTo("Annulé — abandon");
+    }
+
+    @Test void cancel_cancelsFutureMeetings() {
+        service.cancel(50L, "abandon", ME);
+        verify(meetings).cancelFuture(stage, ME, "stage annulé");
+    }
+
+    @Test void suspend_leavesMeetingsAlone() {
+        service.suspend(50L, "maladie", ME);
+        verifyNoInteractions(meetings);
+    }
+
+    @Test void close_cancelsFutureMeetings() {
+        service.close(50L, ME);
+        verify(meetings).cancelFuture(stage, ME, "stage clôturé");
+    }
+
+    @Test void supervisorChange_resyncsMeetings() {
+        when(rules.applyInternship(any(), any(), any())).thenAnswer(inv -> {
+            Internship t = inv.getArgument(0);
+            t.setSupervisorUserId(21L);
+            return List.of("Encadrant : #20 → #21");
+        });
+        service.updateInternship(50L, req(stage.getStartDate(), stage.getEndDate()), ME);
+        verify(meetings).supervisorChanged(50L);
+    }
+
+    @Test void sameSupervisor_doesNotResyncMeetings() {
+        when(rules.applyInternship(any(), any(), any())).thenReturn(List.of("Sujet : A → B"));
+        service.updateInternship(50L, req(stage.getStartDate(), stage.getEndDate()), ME);
+        verify(meetings, never()).supervisorChanged(any());
     }
 
     @Test void cancel_fromCancelled_isInvalid() {

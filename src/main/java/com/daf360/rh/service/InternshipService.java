@@ -52,6 +52,7 @@ public class InternshipService {
     private final InternshipCurrency currency;
     private final TenantService tenantService;
     private final JdbcTemplate jdbc;
+    private final InternMeetingService meetings;
 
     /** Blocs A + B + C → stagiaire + 1er stage (§4.2). */
     public InternDossierDto create(CreateInternRequest req, Long callerId) {
@@ -114,12 +115,15 @@ public class InternshipService {
     /** Bloc C d'un stage existant. */
     public InternDossierDto updateInternship(Long internshipId, InternshipRequest req, Long callerId) {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
+        Long supervisorBefore = c.s().getSupervisorUserId();
         List<String> changes = rules.applyInternship(c.s(), req, c.intern().getPaysId());
         assertNoOverlap(c.s(), c.s().getId());
         if (!changes.isEmpty()) {
             touch(c.s(), callerId);
             history.write(c.intern().getId(), c.s().getId(), InternshipEvent.UPDATED, withNames(changes), callerId);
         }
+        // V1.1 : nouvel encadrant → invitations Teams des réunions futures refaites (après le commit).
+        if (!Objects.equals(supervisorBefore, c.s().getSupervisorUserId())) meetings.supervisorChanged(c.s().getId());
         return mapper.dossier(c.intern().getId());
     }
 
@@ -127,7 +131,8 @@ public class InternshipService {
         Ctx c = lockForWrite(internshipId, InternAccess.MANAGE);
         InternshipStatus st = c.status();
         if (st != InternshipStatus.PREPARATION && st != InternshipStatus.IN_PROGRESS) throw transition("suspendre", st);
-        return setManual(c, InternshipManualStatus.SUSPENDED, InternRules.reason(reason), "Suspendu", callerId);
+        setManual(c, InternshipManualStatus.SUSPENDED, InternRules.reason(reason), "Suspendu", callerId);
+        return mapper.dossier(c.intern().getId());
     }
 
     public InternDossierDto cancel(Long internshipId, String reason, Long callerId) {
@@ -136,7 +141,9 @@ public class InternshipService {
         if (st != InternshipStatus.PREPARATION && st != InternshipStatus.IN_PROGRESS && st != InternshipStatus.SUSPENDED) {
             throw transition("annuler", st);
         }
-        return setManual(c, InternshipManualStatus.CANCELLED, InternRules.reason(reason), "Annulé", callerId);
+        setManual(c, InternshipManualStatus.CANCELLED, InternRules.reason(reason), "Annulé", callerId);
+        meetings.cancelFuture(c.s(), callerId, "stage annulé");   // V1.1 : réunions futures annulées (Teams compris)
+        return mapper.dossier(c.intern().getId());
     }
 
     /** Seul le RH retire un statut manuel (§5). Un stage annulé qui revit ne doit chevaucher aucun autre. */
@@ -164,6 +171,7 @@ public class InternshipService {
         c.s().setClosedAt(OffsetDateTime.now());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.CLOSED, "Stage clôturé (Terminé)", callerId);
+        meetings.cancelFuture(c.s(), callerId, "stage clôturé");
         return mapper.dossier(c.intern().getId());
     }
 
@@ -300,14 +308,13 @@ public class InternshipService {
         return new Ctx(intern, s, clock.today(intern.getPaysId()));
     }
 
-    private InternDossierDto setManual(Ctx c, InternshipManualStatus st, String reason, String label, Long callerId) {
+    private void setManual(Ctx c, InternshipManualStatus st, String reason, String label, Long callerId) {
         c.s().setManualStatus(st);
         c.s().setManualStatusReason(reason);
         c.s().setManualStatusBy(callerId);
         c.s().setManualStatusAt(OffsetDateTime.now());
         touch(c.s(), callerId);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.STATUS_MANUAL, label + " — " + reason, callerId);
-        return mapper.dossier(c.intern().getId());
     }
 
     private void assertNoOverlap(Internship s, Long excludeId) {

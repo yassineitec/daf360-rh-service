@@ -1,0 +1,301 @@
+package com.daf360.rh.service;
+
+import com.daf360.rh.domain.*;
+import com.daf360.rh.domain.enums.*;
+import com.daf360.rh.dto.internship.*;
+import com.daf360.rh.exception.AppException;
+import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.internship.*;
+import com.daf360.rh.repository.*;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+
+/**
+ * Réunions de suivi encadrant (design V1.1 §3). RH (droit RH_MANAGE_INTERN_MEETINGS, périmètre pays, dossier non archivé) :
+ * planifier / replanifier, ajouter, annuler une réunion pas encore commencée, relancer la synchronisation. Encadrant (Task 5) :
+ * reporter (borne : avant la suivante), donner son retour (+ questionnaire à la réunion de clôture). Job (Task 6) : DONE et relances.
+ *
+ * Verrous, toujours dans cet ordre : stagiaire, stage, réunion. Les appels Graph et les notifications partent APRÈS le commit
+ * (MeetingSync, MeetingNotifier) ; les méthodes d'écriture ne renvoient donc rien : le contrôleur relit la liste ensuite.
+ */
+@Service
+@Transactional
+@RequiredArgsConstructor
+public class InternMeetingService {
+
+    static final DateTimeFormatter DATE_FR = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    static final DateTimeFormatter DATE_TIME_FR = DateTimeFormatter.ofPattern("dd/MM/yyyy 'à' HH:mm");
+
+    private final InternRepository internRepo;
+    private final InternshipRepository internshipRepo;
+    private final InternshipMeetingRepository meetingRepo;
+    private final InternshipMeetingPlanRepository planRepo;
+    private final InternAccess access;
+    private final InternshipClock clock;
+    private final InternHistoryWriter history;
+    private final MeetingSync sync;
+    private final MeetingNotifier notifier;
+    private final MeetingMapper mapper;
+    private final ObjectMapper json;
+
+    // ── Lecture RH ──────────────────────────────────────────────────────────
+
+    @Transactional(readOnly = true)
+    public List<MeetingDto> list(Long internshipId) {
+        Internship s = internshipRepo.findById(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
+        Intern intern = internRepo.findById(s.getInternId()).orElseThrow(() -> internshipNotFound(internshipId));
+        if (!access.canRead()) throw InternAccess.forbidden();
+        if (!access.inScope(intern.getPaysId())) throw internshipNotFound(internshipId);
+        return dtos(s, intern);
+    }
+
+    // ── Planifier / replanifier ─────────────────────────────────────────────
+
+    public void plan(Long internshipId, PlanMeetingsRequest req, Long callerId) {
+        Ctx c = lockForWrite(internshipId);
+        requirePlannable(c.s());
+        if (req == null || req.frequency() == null) throw invalid("Fréquence des réunions obligatoire");
+        int duration = duration(req.durationMinutes());
+        ZoneId zone = clock.zone(c.intern().getPaysId());
+        Instant now = clock.now().toInstant();
+        LocalDate until = c.s().effectiveEndDate();
+
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId);
+        // Replanification : les réunions futures non commencées sont remplacées ; les nouvelles sont dans le futur,
+        // donc forcément après toute réunion tenue ou en cours (conservée).
+        List<InternshipMeeting> replaced = all.stream().filter(m -> MeetingRules.upcoming(m, now)).toList();
+
+        if (req.frequency() != MeetingFrequency.CUSTOM && req.firstStartAt() == null) {
+            throw invalid("Date et heure de la première réunion obligatoires");
+        }
+        if (req.frequency() == MeetingFrequency.CUSTOM && (req.customStarts() == null || req.customStarts().isEmpty())) {
+            throw invalid("Dates libres : au moins une date et heure");
+        }
+        List<ZonedDateTime> starts = MeetingSchedule.generate(req.frequency(),
+                req.firstStartAt() == null ? null : req.firstStartAt().atZoneSameInstant(zone), until,
+                req.customStarts() == null ? List.of()
+                        : req.customStarts().stream().filter(Objects::nonNull).map(o -> o.atZoneSameInstant(zone)).toList());
+        if (starts.isEmpty()) throw invalid("Aucune réunion entre la première date et la fin du stage (" + until.format(DATE_FR) + ")");
+        for (ZonedDateTime z : starts) checkSlot(z, c.s(), until, now);
+
+        List<MeetingSync.GraphRef> refs = new ArrayList<>();
+        for (InternshipMeeting m : replaced) refs.addAll(cancelOne(m, callerId, "Replanification des réunions de suivi"));
+
+        InternshipMeetingPlan plan = planRepo.save(InternshipMeetingPlan.builder().internshipId(internshipId)
+                .frequency(req.frequency()).firstStartAt(starts.get(0).toOffsetDateTime()).durationMinutes(duration)
+                .customStarts(req.frequency() == MeetingFrequency.CUSTOM ? toJson(starts) : null).untilDate(until)
+                .timeZone(zone.getId()).meetingsCreated(starts.size()).meetingsReplaced(replaced.size()).createdBy(callerId).build());
+
+        List<InternshipMeeting> created = create(internshipId, plan.getId(), starts, duration, callerId);
+        List<Long> push = new ArrayList<>(created.stream().map(InternshipMeeting::getId).toList());
+        push.addAll(recomputeFinal(internshipId, callerId));
+
+        history.write(c.intern().getId(), internshipId, InternshipEvent.MEETINGS_PLANNED,
+                starts.size() + " réunion(s) de suivi planifiée(s) (" + frequencyLabel(req.frequency()) + ", " + duration + " min) du "
+                        + starts.get(0).format(DATE_TIME_FR) + " au " + starts.get(starts.size() - 1).format(DATE_TIME_FR)
+                        + (replaced.isEmpty() ? "" : " ; " + replaced.size() + " réunion(s) future(s) remplacée(s)"), callerId);
+        notifier.planned(c.intern(), c.s(), created, callerId);
+        sync.cancelAfterCommit(refs, "Réunion de suivi remplacée par une nouvelle planification.");
+        sync.pushAfterCommit(push);
+    }
+
+    // ── Ajout ponctuel ──────────────────────────────────────────────────────
+
+    public void add(Long internshipId, AddMeetingRequest req, Long callerId) {
+        Ctx c = lockForWrite(internshipId);
+        requirePlannable(c.s());
+        if (req == null || req.startAt() == null) throw invalid("Date et heure de la réunion obligatoires");
+        int duration = duration(req.durationMinutes());
+        ZoneId zone = clock.zone(c.intern().getPaysId());
+        Instant now = clock.now().toInstant();
+        ZonedDateTime z = req.startAt().atZoneSameInstant(zone);
+        checkSlot(z, c.s(), c.s().effectiveEndDate(), now);
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId);
+        if (all.stream().anyMatch(m -> m.getStatus() != MeetingStatus.CANCELLED && m.getStartAt().toInstant().equals(z.toInstant()))) {
+            throw invalid("Une réunion existe déjà le " + z.format(DATE_TIME_FR));
+        }
+        List<InternshipMeeting> created = create(internshipId, null, List.of(z), duration, callerId);
+        List<Long> push = new ArrayList<>(List.of(created.get(0).getId()));
+        push.addAll(recomputeFinal(internshipId, callerId));
+        history.write(c.intern().getId(), internshipId, InternshipEvent.MEETING_ADDED,
+                "Réunion de suivi n° " + created.get(0).getSeq() + " ajoutée le " + z.format(DATE_TIME_FR), callerId);
+        notifier.planned(c.intern(), c.s(), created, callerId);
+        sync.pushAfterCommit(push);
+    }
+
+    // ── Annulation (RH) ─────────────────────────────────────────────────────
+
+    public Long cancel(Long meetingId, String reason, Long callerId) {
+        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Ctx c = lockForWrite(internshipId);
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Instant now = clock.now().toInstant();
+        if (!MeetingRules.upcoming(m, now)) throw transition("Seule une réunion pas encore commencée peut être annulée");
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId);
+        if (Boolean.TRUE.equals(m.getIsFinal())) {
+            boolean previousHeld = all.stream().anyMatch(x -> !x.getId().equals(m.getId())
+                    && x.getStatus() != MeetingStatus.CANCELLED && !x.getStartAt().toInstant().isAfter(now));
+            boolean otherUpcoming = all.stream().anyMatch(x -> !x.getId().equals(m.getId()) && MeetingRules.upcoming(x, now));
+            if (previousHeld && !otherUpcoming) {
+                throw transition("La réunion de clôture ne peut pas être annulée : la réunion précédente a déjà eu lieu. "
+                        + "Ajoutez d'abord une autre réunion (elle deviendra la réunion de clôture).");
+            }
+        }
+        String why = reason == null || reason.isBlank() ? null : InternRules.reason(reason);
+        List<MeetingSync.GraphRef> refs = cancelOne(m, callerId, why);
+        List<Long> push = recomputeFinal(internshipId, callerId);
+        history.write(c.intern().getId(), internshipId, InternshipEvent.MEETING_CANCELLED,
+                "Réunion de suivi n° " + m.getSeq() + " du " + local(m.getStartAt(), c.intern()) + " annulée"
+                        + (why == null ? "" : " — " + why), callerId);
+        sync.cancelAfterCommit(refs, "Réunion de suivi de stage annulée.");
+        sync.pushAfterCommit(push);
+        return internshipId;
+    }
+
+    public Long resync(Long meetingId, Long callerId) {
+        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        lockForWrite(internshipId);
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        if (m.getStatus() == MeetingStatus.CANCELLED) throw transition("Réunion annulée : rien à synchroniser");
+        sync.pushAfterCommit(List.of(meetingId));
+        return internshipId;
+    }
+
+    // ── Appelés par InternshipService (même transaction, verrous déjà pris) ─
+
+    /** Stage annulé ou clôturé : ses réunions futures non commencées sont annulées (Teams compris). */
+    public void cancelFuture(Internship s, Long callerId, String reason) {
+        Instant now = clock.now().toInstant();
+        List<MeetingSync.GraphRef> refs = new ArrayList<>();
+        int n = 0;
+        for (InternshipMeeting m : meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId())) {
+            if (MeetingRules.upcoming(m, now)) { refs.addAll(cancelOne(m, callerId, reason)); n++; }
+        }
+        if (n == 0) return;
+        List<Long> push = recomputeFinal(s.getId(), callerId);
+        history.write(s.getInternId(), s.getId(), InternshipEvent.MEETING_CANCELLED,
+                n + " réunion(s) de suivi future(s) annulée(s) — " + reason, callerId);
+        sync.cancelAfterCommit(refs, "Réunion de suivi de stage annulée (" + reason + ").");
+        sync.pushAfterCommit(push);
+    }
+
+    /** Encadrant changé : les invitations des réunions futures sont refaites (participant). */
+    public void supervisorChanged(Long internshipId) {
+        Instant now = clock.now().toInstant();
+        sync.pushAfterCommit(meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId).stream()
+                .filter(m -> MeetingRules.upcoming(m, now)).map(InternshipMeeting::getId).toList());
+    }
+
+    // ── Internes ────────────────────────────────────────────────────────────
+
+    record Ctx(Intern intern, Internship s) {}
+
+    /** Stagiaire verrouillé PUIS stage verrouillé (même ordre que InternshipService), périmètre, droit, non archivé. */
+    private Ctx lockForWrite(Long internshipId) {
+        Long internId = internshipRepo.findInternIdById(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
+        Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> internshipNotFound(internshipId));
+        if (!access.inScope(intern.getPaysId())) throw internshipNotFound(internshipId);
+        Internship s = internshipRepo.findByIdForUpdate(internshipId).orElseThrow(() -> internshipNotFound(internshipId));
+        access.require(intern, InternAccess.MEETINGS);
+        access.requireWritable(intern);
+        return new Ctx(intern, s);
+    }
+
+    private static void requirePlannable(Internship s) {
+        if (s.getManualStatus() == InternshipManualStatus.CANCELLED) throw transition("Stage annulé : aucune réunion ne peut être planifiée");
+        if (Boolean.TRUE.equals(s.getClosed())) throw transition("Stage clôturé : aucune réunion ne peut être planifiée");
+    }
+
+    private static void checkSlot(ZonedDateTime z, Internship s, LocalDate until, Instant now) {
+        String when = z.format(DATE_TIME_FR);
+        if (!z.toInstant().isAfter(now)) throw invalid("La réunion du " + when + " est dans le passé");
+        if (z.toLocalDate().isBefore(s.getStartDate())) {
+            throw invalid("La réunion du " + when + " précède le début du stage (" + s.getStartDate().format(DATE_FR) + ")");
+        }
+        if (z.toLocalDate().isAfter(until)) {
+            throw invalid("La réunion du " + when + " dépasse la fin du stage (" + until.format(DATE_FR) + ")");
+        }
+    }
+
+    private List<InternshipMeeting> create(Long internshipId, Long planId, List<ZonedDateTime> starts, int duration, Long callerId) {
+        int seq = meetingRepo.maxSeq(internshipId);
+        List<InternshipMeeting> out = new ArrayList<>();
+        for (ZonedDateTime z : starts) {
+            OffsetDateTime start = z.toOffsetDateTime();
+            out.add(meetingRepo.save(InternshipMeeting.builder().internshipId(internshipId).planId(planId).seq(++seq)
+                    .startAt(start).endAt(start.plusMinutes(duration)).isFinal(false).status(MeetingStatus.PLANNED)
+                    .organizerUserId(callerId).syncStatus(MeetingSyncStatus.PENDING).reminderCount(0).createdBy(callerId).build()));
+        }
+        return out;
+    }
+
+    private List<MeetingSync.GraphRef> cancelOne(InternshipMeeting m, Long callerId, String reason) {
+        OffsetDateTime now = clock.now();
+        m.setStatus(MeetingStatus.CANCELLED);
+        m.setCancelledBy(callerId);
+        m.setCancelledAt(now);
+        m.setCancelReason(reason);
+        m.setIsFinal(false);
+        m.setUpdatedBy(callerId);
+        m.setUpdatedAt(now);
+        meetingRepo.save(m);
+        return m.getGraphEventId() != null && m.getGraphOrganizerEmail() != null
+                ? List.of(new MeetingSync.GraphRef(m.getGraphOrganizerEmail(), m.getGraphEventId())) : List.of();
+    }
+
+    /** is_final = la dernière non annulée ; renvoie les réunions dont le drapeau a changé (titre Teams à refaire). */
+    private List<Long> recomputeFinal(Long internshipId, Long callerId) {
+        List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(internshipId);
+        Long finalId = MeetingRules.finalId(all);
+        List<Long> changed = new ArrayList<>();
+        for (InternshipMeeting m : all) {
+            boolean should = m.getId().equals(finalId);
+            if (should != Boolean.TRUE.equals(m.getIsFinal())) {
+                m.setIsFinal(should);
+                m.setUpdatedBy(callerId);
+                m.setUpdatedAt(clock.now());
+                meetingRepo.save(m);
+                if (m.getStatus() != MeetingStatus.CANCELLED) changed.add(m.getId());
+            }
+        }
+        return changed;
+    }
+
+    private List<MeetingDto> dtos(Internship s, Intern intern) {
+        return mapper.toDtos(meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId()), s.effectiveEndDate(),
+                clock.zone(intern.getPaysId()), clock.now().toInstant());
+    }
+
+    private String local(OffsetDateTime t, Intern intern) { return t.atZoneSameInstant(clock.zone(intern.getPaysId())).format(DATE_TIME_FR); }
+
+    private static int duration(Integer minutes) {
+        if (minutes == null || minutes < MeetingRules.MIN_DURATION || minutes > MeetingRules.MAX_DURATION) {
+            throw invalid("Durée de la réunion : de " + MeetingRules.MIN_DURATION + " à " + MeetingRules.MAX_DURATION + " minutes");
+        }
+        return minutes;
+    }
+
+    private String toJson(List<ZonedDateTime> starts) {
+        try { return json.writeValueAsString(starts.stream().map(z -> z.toOffsetDateTime().toString()).toList()); }
+        catch (JsonProcessingException e) { throw new AppException(ErrorCode.INTERNAL_ERROR, "Dates libres illisibles"); }
+    }
+
+    private static String frequencyLabel(MeetingFrequency f) {
+        return switch (f) {
+            case WEEKLY -> "hebdomadaire"; case BIWEEKLY -> "toutes les deux semaines";
+            case MONTHLY -> "mensuelle"; case CUSTOM -> "dates libres";
+        };
+    }
+
+    static AppException invalid(String message) { return new AppException(ErrorCode.INTERN_MEETING_INVALID, message); }
+    static AppException transition(String message) { return new AppException(ErrorCode.INTERNSHIP_INVALID_TRANSITION, message); }
+    static AppException meetingNotFound(Long id) { return new AppException(ErrorCode.INTERN_MEETING_NOT_FOUND, "Réunion de suivi introuvable : id=" + id); }
+    static AppException internshipNotFound(Long id) { return new AppException(ErrorCode.INTERNSHIP_NOT_FOUND, "Stage introuvable : id=" + id); }
+}

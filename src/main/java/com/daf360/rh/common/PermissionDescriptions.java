@@ -106,6 +106,7 @@ public final class PermissionDescriptions {
         Map.entry("RH_HIRE_CANDIDATE", new Info("Embaucher un candidat", "Préparer l'offre (salaires demandés et proposés), négocier et embaucher le candidat.")),
         Map.entry("RH_MANAGE_ALERTS", new Info("Gérer les alertes de contrat", "Gérer les alertes d'échéance de contrat et lancer leur vérification.")),
         Map.entry("RH_MANAGE_INTERNS", new Info("Gérer les stagiaires et les stages", "Stages : créer et modifier les dossiers et les stages, suspendre / annuler / reprendre, clôturer, saisir l'appréciation RH, ajouter des documents, archiver.")),
+        Map.entry("RH_MANAGE_INTERN_MEETINGS", new Info("Gérer les réunions de suivi des stagiaires", "Stages : planifier les réunions de suivi encadrant (synchronisées avec Teams / Outlook), en ajouter, en annuler, relancer la synchronisation.")),
         Map.entry("RH_MANAGE_INTERVIEWS", new Info("Planifier les entretiens", "Planifier, modifier et annuler les entretiens des candidats.")),
         Map.entry("RH_MANAGE_IT_ASSETS", new Info("Gérer le matériel IT", "Affecter, rendre ou corriger le matériel IT d'un salarié.")),
         Map.entry("RH_MANAGE_LIFECYCLE", new Info("Gérer le cycle de vie", "Faire évoluer les contrats : statuts, conversions, réalisation des conversions CDI.")),
