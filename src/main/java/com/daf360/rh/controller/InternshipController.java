@@ -21,29 +21,37 @@ import java.time.LocalDate;
 import java.util.List;
 
 /**
- * Gestion des stages V1 (spécification du 16/12/2026, design 2026-12-18).
+ * Gestion des stages V1 (spécification du 16/12/2026, design 2026-12-18) et V1.1 (design 2026-12-18-internships-v1.1).
  *
  * Droits, toujours combinés au périmètre pays du rôle vérifié dans les services (hors périmètre = 404) :
- *  - lecture : l'un des 4 codes RH_VIEW_INTERNS, RH_MANAGE_INTERNS, RH_DELETE_INTERN_DOCUMENTS, RH_SET_INTERNSHIP_END_DATE
+ *  - lecture : l'un des 5 codes RH_VIEW_INTERNS, RH_MANAGE_INTERNS, RH_DELETE_INTERN_DOCUMENTS, RH_SET_INTERNSHIP_END_DATE,
+ *    RH_MANAGE_INTERN_MEETINGS
  *  - RH_MANAGE_INTERNS : créer / modifier, statuts manuels, clôture, appréciation RH, archivage, ajout de documents
  *  - RH_DELETE_INTERN_DOCUMENTS : supprimer un document · RH_SET_INTERNSHIP_END_DATE : date effective de fin
- *  - paramètre d'horizon : lecture avec un code stages ou ADMIN_LISTS, écriture ADMIN_LISTS
+ *  - RH_MANAGE_INTERN_MEETINGS : planifier / ajouter / annuler / resynchroniser les réunions de suivi (Teams)
+ *  - paramètre d'horizon : lecture avec un code stages ou ADMIN_LISTS, écriture ADMIN_LISTS ; questionnaires : ADMIN_LISTS
  *
- * Les endpoints {@code /my-interns*} n'ont PAS de permission : l'encadrant du stage, et lui seul, y accède.
+ * Les endpoints {@code /my-interns*} et {@code /my-meetings*} n'ont PAS de permission : l'encadrant du stage, et lui seul,
+ * y accède ({@code /my-meetings/calendar} : les réunions où l'utilisateur est encadrant ou organisateur).
  */
 @RestController
 @RequestMapping("/api/hr/internships")
 @RequiredArgsConstructor
 public class InternshipController {
 
-    private static final String READ   = "hasAnyAuthority('RH_VIEW_INTERNS','RH_MANAGE_INTERNS','RH_DELETE_INTERN_DOCUMENTS','RH_SET_INTERNSHIP_END_DATE')";
-    private static final String MANAGE = "hasAuthority('RH_MANAGE_INTERNS')";
+    private static final String READ     = "hasAnyAuthority('RH_VIEW_INTERNS','RH_MANAGE_INTERNS','RH_DELETE_INTERN_DOCUMENTS',"
+                                         + "'RH_SET_INTERNSHIP_END_DATE','RH_MANAGE_INTERN_MEETINGS')";
+    private static final String MANAGE   = "hasAuthority('RH_MANAGE_INTERNS')";
+    private static final String MEETINGS = "hasAuthority('RH_MANAGE_INTERN_MEETINGS')";
+    private static final String ADMIN    = "hasAuthority('ADMIN_LISTS')";
 
     private final InternshipService service;
     private final InternDocumentService documents;
     private final InternshipQueryService queries;
     private final SupervisorInternService supervisor;
     private final HrSettingService settings;
+    private final InternMeetingService meetings;
+    private final InternQuestionnaireService questionnaires;
 
     // ── Liste et dossier ──
     @GetMapping("/interns") @PreAuthorize(READ)
@@ -97,8 +105,11 @@ public class InternshipController {
     @PostMapping("/internships/{id}/resume") @PreAuthorize(MANAGE)
     public InternDossierDto resume(@PathVariable Long id, Authentication auth) { return service.resume(id, actorId(auth)); }
 
+    /** V1.1 : le corps porte les réponses au questionnaire RH applicable (obligatoires s'il en existe un). */
     @PostMapping("/internships/{id}/close") @PreAuthorize(MANAGE)
-    public InternDossierDto close(@PathVariable Long id, Authentication auth) { return service.close(id, List.of(), actorId(auth)); }
+    public InternDossierDto close(@PathVariable Long id, @RequestBody(required = false) CloseRequest r, Authentication auth) {
+        return service.close(id, r == null ? List.of() : r.answers(), actorId(auth));
+    }
 
     @PostMapping("/internships/{id}/reopen") @PreAuthorize(MANAGE)
     public InternDossierDto reopen(@PathVariable Long id, Authentication auth) { return service.reopen(id, actorId(auth)); }
@@ -163,7 +174,8 @@ public class InternshipController {
     public List<PaysOptionDto> paysOptions() { return service.paysOptions(); }
 
     @GetMapping("/settings")
-    @PreAuthorize("hasAnyAuthority('RH_VIEW_INTERNS','RH_MANAGE_INTERNS','RH_DELETE_INTERN_DOCUMENTS','RH_SET_INTERNSHIP_END_DATE','ADMIN_LISTS')")
+    @PreAuthorize("hasAnyAuthority('RH_VIEW_INTERNS','RH_MANAGE_INTERNS','RH_DELETE_INTERN_DOCUMENTS','RH_SET_INTERNSHIP_END_DATE',"
+                  + "'RH_MANAGE_INTERN_MEETINGS','ADMIN_LISTS')")
     public InternshipSettingsDto getSettings() { return new InternshipSettingsDto(settings.upcomingDays()); }
 
     @PutMapping("/settings") @PreAuthorize("hasAuthority('ADMIN_LISTS')")
@@ -181,6 +193,92 @@ public class InternshipController {
     @PutMapping("/my-interns/{internshipId}/appraisal")
     public MyInternDto myAppraisal(@PathVariable Long internshipId, @RequestBody(required = false) TextRequest r, Authentication auth) {
         return supervisor.saveAppraisal(internshipId, r == null ? null : r.text(), actorId(auth));
+    }
+
+    // ── Réunions de suivi (RH) ──
+    @GetMapping("/internships/{id}/meetings") @PreAuthorize(READ)
+    public List<MeetingDto> meetings(@PathVariable Long id) { return meetings.list(id); }
+
+    @PostMapping("/internships/{id}/meetings/plan") @PreAuthorize(MEETINGS)
+    public List<MeetingDto> planMeetings(@PathVariable Long id, @RequestBody(required = false) PlanMeetingsRequest r, Authentication auth) {
+        meetings.plan(id, r, actorId(auth));
+        return meetings.list(id);
+    }
+
+    @PostMapping("/internships/{id}/meetings") @PreAuthorize(MEETINGS)
+    public List<MeetingDto> addMeeting(@PathVariable Long id, @RequestBody(required = false) AddMeetingRequest r, Authentication auth) {
+        meetings.add(id, r, actorId(auth));
+        return meetings.list(id);
+    }
+
+    @PostMapping("/meetings/{mid}/cancel") @PreAuthorize(MEETINGS)
+    public List<MeetingDto> cancelMeeting(@PathVariable Long mid, @RequestBody(required = false) ReasonRequest r, Authentication auth) {
+        return meetings.list(meetings.cancel(mid, r == null ? null : r.reason(), actorId(auth)));
+    }
+
+    @PostMapping("/meetings/{mid}/resync") @PreAuthorize(MEETINGS)
+    public List<MeetingDto> resyncMeeting(@PathVariable Long mid, Authentication auth) {
+        return meetings.list(meetings.resync(mid, actorId(auth)));
+    }
+
+    // ── Questionnaires (RH) ──
+    @GetMapping("/internships/{id}/questionnaires") @PreAuthorize(READ)
+    public InternshipQuestionnairesDto questionnaireAnswers(@PathVariable Long id) { return questionnaires.answers(id); }
+
+    @GetMapping("/internships/{id}/hr-questionnaire") @PreAuthorize(MANAGE)
+    public QuestionnaireDto hrQuestionnaire(@PathVariable Long id) { return questionnaires.hrQuestionnaire(id); }
+
+    @GetMapping("/question-sets") @PreAuthorize(ADMIN)
+    public List<QuestionSetDto> questionSets() { return questionnaires.listSets(); }
+
+    @PostMapping("/question-sets") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize(ADMIN)
+    public QuestionSetDto createQuestionSet(@RequestBody(required = false) QuestionSetRequest r, Authentication auth) {
+        return questionnaires.create(r, actorId(auth));
+    }
+
+    @PutMapping("/question-sets/{sid}") @PreAuthorize(ADMIN)
+    public QuestionSetDto updateQuestionSet(@PathVariable Long sid, @RequestBody(required = false) QuestionSetRequest r, Authentication auth) {
+        return questionnaires.update(sid, r, actorId(auth));
+    }
+
+    @DeleteMapping("/question-sets/{sid}") @ResponseStatus(HttpStatus.NO_CONTENT) @PreAuthorize(ADMIN)
+    public void deleteQuestionSet(@PathVariable Long sid) { questionnaires.delete(sid); }
+
+    // ── Page Profils ──
+    @GetMapping("/active-profiles") @PreAuthorize(READ)
+    public List<InternProfileRowDto> activeProfiles(@RequestParam(required = false) String search,
+            @RequestParam(required = false) String department, @RequestParam(required = false) List<Long> pays) {
+        return queries.activeProfiles(search, department, pays);
+    }
+
+    // ── Encadrant (aucune permission : l'affectation au stage suffit) ──
+    @GetMapping("/my-interns/{internshipId}/meetings")
+    public List<MeetingDto> myMeetings(@PathVariable Long internshipId, Authentication auth) {
+        return meetings.myMeetings(internshipId, actorId(auth));
+    }
+
+    @PostMapping("/my-meetings/{mid}/postpone")
+    public List<MeetingDto> postpone(@PathVariable Long mid, @RequestBody(required = false) PostponeRequest r, Authentication auth) {
+        Long me = actorId(auth);
+        return meetings.myMeetings(meetings.postpone(mid, r, me), me);
+    }
+
+    @PostMapping("/my-meetings/{mid}/feedback")
+    public List<MeetingDto> feedback(@PathVariable Long mid, @RequestBody(required = false) FeedbackRequest r, Authentication auth) {
+        Long me = actorId(auth);
+        return meetings.myMeetings(meetings.feedback(mid, r, me), me);
+    }
+
+    @GetMapping("/my-meetings/{mid}/questionnaire")
+    public QuestionnaireDto myQuestionnaire(@PathVariable Long mid, Authentication auth) {
+        return meetings.myQuestionnaire(mid, actorId(auth));
+    }
+
+    @GetMapping("/my-meetings/calendar")
+    public List<MeetingCalendarItemDto> myCalendar(
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to, Authentication auth) {
+        return meetings.calendar(actorId(auth), from, to);
     }
 
     /** JWT subject, WITHOUT a fallback (same as MissionController): the id decides who acts and who supervises. */
