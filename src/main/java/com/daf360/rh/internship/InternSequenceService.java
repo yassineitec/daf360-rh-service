@@ -8,13 +8,14 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
 /**
- * Matricule stagiaire STG-AAAA-NNNN et identifiant de stage ST-AAAA-NNNN (§4.2, RG2, décision 4) :
- * séquences annuelles globales dans dbo.intern_sequences. La ligne (kind, year) est verrouillée
- * (UPDLOCK, HOLDLOCK) jusqu'au commit de la transaction appelante : deux créations simultanées
- * n'obtiennent jamais le même numéro. Un numéro n'est perdu ou réattribué que si la création qui
- * l'a pris est annulée — il n'a alors été porté par aucun stagiaire. L'année est celle du jour
- * dans le fuseau du pays du stagiaire.
+ * Matricule stagiaire STG-{CC}-AAAA-NNN et identifiant de stage ST-{CC}-AAAA-NNN (design V1.1 §1) : séquences par
+ * (type, pays, année) dans dbo.intern_sequences ; CC = code ISO à 2 lettres du pays de rattachement (pays.iso_code).
+ * La ligne est verrouillée (UPDLOCK, HOLDLOCK) jusqu'au commit de la transaction appelante : deux créations simultanées
+ * n'obtiennent jamais le même numéro. Le code pays est contrôlé AVANT de prendre un numéro. Au-delà de 999 le numéro
+ * s'allonge (jamais tronqué). L'année est celle du jour dans le fuseau du pays.
  */
 @Component
 @RequiredArgsConstructor
@@ -26,26 +27,41 @@ public class InternSequenceService {
         Kind(String prefix) { this.prefix = prefix; }
     }
 
+    static final String CODE_SQL = "SELECT UPPER(LTRIM(RTRIM(iso_code))) FROM dbo.pays WHERE id = ?";
+
     static final String NEXT_SQL = """
             SET NOCOUNT ON;
-            IF NOT EXISTS (SELECT 1 FROM dbo.intern_sequences WITH (UPDLOCK, HOLDLOCK) WHERE kind = ? AND [year] = ?)
-                INSERT INTO dbo.intern_sequences (kind, [year], last_value) VALUES (?, ?, 0);
+            IF NOT EXISTS (SELECT 1 FROM dbo.intern_sequences WITH (UPDLOCK, HOLDLOCK) WHERE kind = ? AND pays_id = ? AND [year] = ?)
+                INSERT INTO dbo.intern_sequences (kind, pays_id, [year], last_value) VALUES (?, ?, ?, 0);
             UPDATE dbo.intern_sequences SET last_value = last_value + 1
             OUTPUT inserted.last_value
-            WHERE kind = ? AND [year] = ?;
+            WHERE kind = ? AND pays_id = ? AND [year] = ?;
             """;
+
+    private static final java.util.regex.Pattern ISO2 = java.util.regex.Pattern.compile("[A-Z]{2}");
 
     private final JdbcTemplate jdbc;
 
     @Transactional(propagation = Propagation.MANDATORY)
-    public String next(Kind kind, int year) {
+    public String next(Kind kind, Long paysId, int year) {
+        String cc = countryCode(paysId);
         Integer value = jdbc.queryForObject(NEXT_SQL, Integer.class,
-                kind.name(), year, kind.name(), year, kind.name(), year);
+                kind.name(), paysId, year, kind.name(), paysId, year, kind.name(), paysId, year);
         if (value == null) throw new AppException(ErrorCode.INTERNAL_ERROR, "Séquence " + kind + " indisponible");
-        return format(kind, year, value);
+        return format(kind, cc, year, value);
     }
 
-    static String format(Kind kind, int year, int value) {
-        return String.format(java.util.Locale.ROOT, "%s-%d-%04d", kind.prefix, year, value);
+    String countryCode(Long paysId) {
+        List<String> codes = paysId == null ? List.of() : jdbc.queryForList(CODE_SQL, String.class, paysId);
+        String cc = codes.isEmpty() ? null : codes.get(0);
+        if (cc == null || !ISO2.matcher(cc).matches()) {
+            throw new AppException(ErrorCode.INTERN_PAYS_CODE_MISSING,
+                    "Le pays de rattachement n'a pas de code ISO à 2 lettres (Administration › Pays) : numérotation impossible");
+        }
+        return cc;
+    }
+
+    static String format(Kind kind, String cc, int year, int value) {
+        return String.format(java.util.Locale.ROOT, "%s-%s-%d-%03d", kind.prefix, cc, year, value);
     }
 }

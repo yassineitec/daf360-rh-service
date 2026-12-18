@@ -72,10 +72,10 @@ public class InternshipService {
         rules.applyIdentity(intern, req.intern());
         Internship s = Internship.builder().createdBy(callerId).closed(false).build();
         rules.applyInternship(s, req.internship(), paysId);
-        intern.setMatricule(sequences.next(InternSequenceService.Kind.INTERN, year));
+        intern.setMatricule(sequences.next(InternSequenceService.Kind.INTERN, paysId, year));
         intern = internRepo.save(intern);
         s.setInternId(intern.getId());
-        s.setReference(sequences.next(InternSequenceService.Kind.INTERNSHIP, year));
+        s.setReference(sequences.next(InternSequenceService.Kind.INTERNSHIP, paysId, year));
         s = internshipRepo.save(s);
         history.write(intern.getId(), s.getId(), InternshipEvent.CREATED,
                 "Dossier " + intern.getMatricule() + " créé avec le stage " + s.getReference(), callerId);
@@ -105,7 +105,7 @@ public class InternshipService {
         Internship s = Internship.builder().internId(internId).createdBy(callerId).closed(false).build();
         rules.applyInternship(s, req, intern.getPaysId());
         assertNoOverlap(s, InternshipRepository.NO_EXCLUSION);
-        s.setReference(sequences.next(InternSequenceService.Kind.INTERNSHIP, clock.today(intern.getPaysId()).getYear()));
+        s.setReference(sequences.next(InternSequenceService.Kind.INTERNSHIP, intern.getPaysId(), clock.today(intern.getPaysId()).getYear()));
         s = internshipRepo.save(s);
         history.write(internId, s.getId(), InternshipEvent.INTERNSHIP_CREATED, "Stage " + s.getReference() + " créé", callerId);
         return mapper.dossier(internId);

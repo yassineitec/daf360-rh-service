@@ -60,8 +60,8 @@ class InternshipServiceTest {
         when(tenantService.allows(TN)).thenReturn(true);
         when(tenantService.allows(EG)).thenReturn(false);
         when(clock.today(any())).thenReturn(TODAY);
-        when(sequences.next(InternSequenceService.Kind.INTERN, 2026)).thenReturn("STG-2026-0001");
-        when(sequences.next(InternSequenceService.Kind.INTERNSHIP, 2026)).thenReturn("ST-2026-0001", "ST-2026-0002");
+        when(sequences.next(InternSequenceService.Kind.INTERN, TN, 2026)).thenReturn("STG-TN-2026-001");
+        when(sequences.next(InternSequenceService.Kind.INTERNSHIP, TN, 2026)).thenReturn("ST-TN-2026-001", "ST-TN-2026-002");
         when(internRepo.save(any())).thenAnswer(inv -> { Intern i = inv.getArgument(0); if (i.getId() == null) i.setId(5L); return i; });
         when(internshipRepo.save(any())).thenAnswer(inv -> { Internship s = inv.getArgument(0); if (s.getId() == null) s.setId(50L); return s; });
         when(internshipRepo.findOverlapping(any(), any(), any(), any())).thenReturn(List.of());
@@ -130,11 +130,11 @@ class InternshipServiceTest {
         ArgumentCaptor<Intern> ci = ArgumentCaptor.forClass(Intern.class);
         verify(internRepo).save(ci.capture());
         assertThat(ci.getValue().getPaysId()).isEqualTo(TN);
-        assertThat(ci.getValue().getMatricule()).isEqualTo("STG-2026-0001");
+        assertThat(ci.getValue().getMatricule()).isEqualTo("STG-TN-2026-001");
         assertThat(ci.getValue().getCreatedBy()).isEqualTo(ME);
         ArgumentCaptor<Internship> cs = ArgumentCaptor.forClass(Internship.class);
         verify(internshipRepo).save(cs.capture());
-        assertThat(cs.getValue().getReference()).isEqualTo("ST-2026-0001");
+        assertThat(cs.getValue().getReference()).isEqualTo("ST-TN-2026-001");
         assertThat(cs.getValue().getInternId()).isEqualTo(5L);
         assertThat(cs.getValue().getCreatedBy()).isEqualTo(ME);
         InternshipHistory h = lastEvent();
@@ -150,7 +150,17 @@ class InternshipServiceTest {
                 ErrorCode.FORBIDDEN, "Ce pays est hors de votre périmètre");
         verify(internRepo, never()).save(any());
         verify(internshipRepo, never()).save(any());
-        verify(sequences, never()).next(any(), anyInt());
+        verify(sequences, never()).next(any(), any(), anyInt());
+    }
+
+    @Test void create_countryWithoutCode_createsNothing() {
+        TenantContext.set(TN);
+        when(sequences.next(InternSequenceService.Kind.INTERN, TN, 2026))
+                .thenThrow(new AppException(ErrorCode.INTERN_PAYS_CODE_MISSING, "code ISO à 2 lettres"));
+        fails(() -> service.create(new CreateInternRequest(identity(null), req(LocalDate.of(2027, 2, 1), LocalDate.of(2027, 3, 1))), ME),
+                ErrorCode.INTERN_PAYS_CODE_MISSING);
+        verify(internRepo, never()).save(any());
+        verify(internshipRepo, never()).save(any());
     }
 
     @Test void create_withoutManage_isForbidden() {
@@ -193,13 +203,13 @@ class InternshipServiceTest {
     // ── 5 nouveau stage ──
     @Test void addInternship_numbersAndRecords() {
         sequences = mock(InternSequenceService.class);
-        when(sequences.next(InternSequenceService.Kind.INTERNSHIP, 2026)).thenReturn("ST-2026-0002");
+        when(sequences.next(InternSequenceService.Kind.INTERNSHIP, TN, 2026)).thenReturn("ST-TN-2026-002");
         service = new InternshipService(internRepo, internshipRepo, rules, access, sequences, clock,
                 history, mapper, lookups, currency, tenantService, jdbc);
         service.addInternship(5L, req(LocalDate.of(2027, 3, 1), LocalDate.of(2027, 6, 30)), ME);
         ArgumentCaptor<Internship> cs = ArgumentCaptor.forClass(Internship.class);
         verify(internshipRepo).save(cs.capture());
-        assertThat(cs.getValue().getReference()).isEqualTo("ST-2026-0002");
+        assertThat(cs.getValue().getReference()).isEqualTo("ST-TN-2026-002");
         assertThat(cs.getValue().getInternId()).isEqualTo(5L);
         assertThat(lastEvent().getEvent()).isEqualTo(InternshipEvent.INTERNSHIP_CREATED);
         verify(internshipRepo).findOverlapping(5L, LocalDate.of(2027, 3, 1), LocalDate.of(2027, 6, 30), InternshipRepository.NO_EXCLUSION);

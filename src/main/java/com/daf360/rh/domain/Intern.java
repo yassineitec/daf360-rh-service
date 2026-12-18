@@ -23,8 +23,8 @@ public class Intern {
     @Column(name = "pays_id", nullable = false)
     private Long paysId;
 
-    /** STG-AAAA-NNNN, attribué à la création (InternSequenceService). */
-    @Column(name = "matricule", nullable = false, length = 20, columnDefinition = "nvarchar(20)")
+    /** STG-{CC}-AAAA-NNN, attribué à la création (InternSequenceService). */
+    @Column(name = "matricule", nullable = false, length = 30, columnDefinition = "nvarchar(30)")
     private String matricule;
 
     @Column(name = "last_name", nullable = false, length = 100, columnDefinition = "nvarchar(100)")

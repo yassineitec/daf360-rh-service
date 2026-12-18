@@ -25,8 +25,8 @@ public class Internship {
     @Column(name = "intern_id", nullable = false)
     private Long internId;
 
-    /** ST-AAAA-NNNN, attribué à la création (InternSequenceService). */
-    @Column(name = "reference", nullable = false, length = 20, columnDefinition = "nvarchar(20)")
+    /** ST-{CC}-AAAA-NNN, attribué à la création (InternSequenceService). */
+    @Column(name = "reference", nullable = false, length = 30, columnDefinition = "nvarchar(30)")
     private String reference;
 
     @Column(name = "type_value_id", nullable = false)
@@ -62,7 +62,7 @@ public class Internship {
     private String comment;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "manual_status", length = 20, columnDefinition = "nvarchar(20)")
+    @Column(name = "manual_status", length = 30, columnDefinition = "nvarchar(30)")
     private InternshipManualStatus manualStatus;
 
     @Column(name = "manual_status_reason", length = 1000, columnDefinition = "nvarchar(1000)")

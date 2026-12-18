@@ -90,6 +90,13 @@ public enum ErrorCode {
     INTERN_SUPERVISOR_INVALID       (HttpStatus.UNPROCESSABLE_CONTENT,    "L'encadrant doit être un collaborateur actif"),
     INTERN_DOCUMENT_INVALID         (HttpStatus.BAD_REQUEST,              "Document invalide"),
     INTERNSHIP_CURRENCY_MISSING     (HttpStatus.UNPROCESSABLE_CONTENT,    "Devise du pays non paramétrée"),
+    INTERN_PAYS_CODE_MISSING        (HttpStatus.UNPROCESSABLE_CONTENT,    "Code pays manquant : numérotation impossible"),
+    INTERN_MEETING_NOT_FOUND        (HttpStatus.NOT_FOUND,                "Réunion de suivi introuvable"),
+    INTERN_MEETING_INVALID          (HttpStatus.BAD_REQUEST,              "Réunion de suivi invalide"),
+    INTERN_QUESTION_SET_NOT_FOUND   (HttpStatus.NOT_FOUND,                "Questionnaire introuvable"),
+    INTERN_QUESTION_SET_INVALID     (HttpStatus.BAD_REQUEST,              "Questionnaire invalide"),
+    INTERN_QUESTION_SET_CONFLICT    (HttpStatus.CONFLICT,                 "Un questionnaire actif existe déjà pour ce public, ce type et ce département"),
+    INTERN_QUESTIONNAIRE_INCOMPLETE (HttpStatus.BAD_REQUEST,              "Questionnaire incomplet"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");
 
