@@ -76,6 +76,49 @@ public class InternshipQueryService {
         return toListRows(rows);
     }
 
+    // ── Page « Profils des employés » ────────────────────────────────────────
+
+    /**
+     * Stagiaires dont le stage est En cours (statut SQL = même règle que InternshipStatusCalculator), dossiers non archivés,
+     * périmètre pays ∩ drapeaux. Filtres de la page Profils qui ont un sens : nom / matricule, département (libellé, comme
+     * le filtre de la page), pays. Un stagiaire n'a qu'un stage En cours (pas de chevauchement, décision V1 n° 7).
+     */
+    public List<InternProfileRowDto> activeProfiles(String search, String department, List<Long> requestedPays) {
+        requireRead();
+        List<Long> paysIds = pays(requestedPays);
+        if (noCountry(paysIds)) return List.of();
+        List<Object> p = new ArrayList<>();
+        StringBuilder sql = new StringBuilder(base(todayPays(paysIds))).append("""
+                SELECT i.id AS intern_id, i.matricule, i.first_name, i.last_name, i.pays_id, s.id AS internship_id, s.reference,
+                       s.department_id, s.supervisor_user_id, s.start_date, s.end_date, s.effective_end
+                FROM s
+                JOIN dbo.interns i ON i.id = s.intern_id
+                LEFT JOIN dbo.departments dep ON dep.id = s.department_id
+                WHERE s.status = 'IN_PROGRESS' AND i.archived = 0""");
+        if (paysIds != null) sql.append(" AND i.pays_id IN (").append(joinIds(paysIds)).append(")");
+        if (search != null && !search.isBlank()) {
+            String like = "%" + escapeLike(search.trim()) + "%";
+            sql.append(" AND (i.last_name LIKE ? ESCAPE '\\' OR i.first_name LIKE ? ESCAPE '\\' OR i.matricule LIKE ? ESCAPE '\\'"
+                     + " OR CONCAT(i.first_name, ' ', i.last_name) LIKE ? ESCAPE '\\')");
+            Collections.addAll(p, like, like, like, like);
+        }
+        if (department != null && !department.isBlank()) { sql.append(" AND dep.label_fr = ?"); p.add(department.trim()); }
+        sql.append(" ORDER BY i.last_name, i.first_name, i.id");
+        record Row(Long internId, String matricule, String first, String last, Long paysId, Long internshipId, String reference,
+                   Long departmentId, Long supervisorId, LocalDate start, LocalDate end, LocalDate effectiveEnd) {}
+        List<Row> rows = jdbc.query(sql.toString(), (rs, n) -> new Row(rs.getLong("intern_id"), rs.getString("matricule"),
+                rs.getString("first_name"), rs.getString("last_name"), rs.getObject("pays_id", Long.class),
+                rs.getLong("internship_id"), rs.getString("reference"), rs.getObject("department_id", Long.class),
+                rs.getObject("supervisor_user_id", Long.class), rs.getObject("start_date", LocalDate.class),
+                rs.getObject("end_date", LocalDate.class), rs.getObject("effective_end", LocalDate.class)), p.toArray());
+        Map<Long, String> depts = lookups.departmentLabels(rows.stream().map(Row::departmentId).filter(Objects::nonNull).toList());
+        Map<Long, String> users = lookups.userNames(rows.stream().map(Row::supervisorId).filter(Objects::nonNull).toList());
+        Map<Long, String> paysNames = lookups.paysNames(rows.stream().map(Row::paysId).filter(Objects::nonNull).toList());
+        return rows.stream().map(r -> new InternProfileRowDto(r.internId(), r.matricule(), r.first(), r.last(), r.paysId(),
+                get(paysNames, r.paysId()), get(depts, r.departmentId()), get(users, r.supervisorId()), r.internshipId(),
+                r.reference(), r.start(), r.end(), r.effectiveEnd())).toList();
+    }
+
     // ── Planning ─────────────────────────────────────────────────────────────
 
     public List<PlanningItemDto> planning(PlanningFilter f) {

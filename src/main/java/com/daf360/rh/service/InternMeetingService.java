@@ -10,6 +10,7 @@ import com.daf360.rh.repository.*;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,6 +46,7 @@ public class InternMeetingService {
     private final MeetingMapper mapper;
     private final ObjectMapper json;
     private final InternQuestionnaireService questionnaires;
+    private final JdbcTemplate jdbc;
 
     // ── Lecture RH ──────────────────────────────────────────────────────────
 
@@ -327,6 +329,35 @@ public class InternMeetingService {
         meetingRepo.save(m);
         notifier.reminder(intern, s, m);
         return true;
+    }
+
+    public static final String CALENDAR_SQL = """
+            SELECT m.id, m.internship_id, m.start_at, m.end_at, m.is_final, m.status, m.join_url, s.reference,
+                   CONCAT(i.first_name, ' ', i.last_name) AS intern_name, s.supervisor_user_id
+            FROM dbo.internship_meetings m
+            JOIN dbo.internships s ON s.id = m.internship_id
+            JOIN dbo.interns i ON i.id = s.intern_id
+            WHERE m.status <> 'CANCELLED' AND i.archived = 0
+              AND (s.supervisor_user_id = ? OR m.organizer_user_id = ?)
+              AND m.start_at < ? AND m.end_at > ?
+            ORDER BY m.start_at, m.id""";
+
+    /** Calendrier d'accueil du shell : les réunions où l'utilisateur est encadrant ou organisateur. Aucune permission. */
+    @Transactional(readOnly = true)
+    public List<MeetingCalendarItemDto> calendar(Long callerId, LocalDate from, LocalDate to) {
+        if (from == null || to == null || to.isBefore(from)) throw invalid("Période du calendrier invalide");
+        if (java.time.temporal.ChronoUnit.DAYS.between(from, to) > 62) throw invalid("Période du calendrier : 62 jours au plus");
+        Instant now = clock.now().toInstant();
+        OffsetDateTime upper = to.plusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC);
+        OffsetDateTime lower = from.minusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC);
+        return jdbc.query(CALENDAR_SQL, (rs, n) -> {
+            InternshipMeeting m = InternshipMeeting.builder().status(MeetingStatus.valueOf(rs.getString("status")))
+                    .startAt(rs.getObject("start_at", OffsetDateTime.class)).endAt(rs.getObject("end_at", OffsetDateTime.class)).build();
+            return new MeetingCalendarItemDto(rs.getLong("id"), rs.getLong("internship_id"), rs.getString("intern_name"),
+                    rs.getString("reference"), m.getStartAt(), m.getEndAt(), rs.getBoolean("is_final"),
+                    MeetingRules.effectiveStatus(m, now), rs.getString("join_url"),
+                    rs.getLong("supervisor_user_id") == callerId ? "SUPERVISOR" : "ORGANIZER");
+        }, callerId, callerId, upper, lower);
     }
 
     // ── Internes ────────────────────────────────────────────────────────────

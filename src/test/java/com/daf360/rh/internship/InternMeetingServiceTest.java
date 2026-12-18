@@ -41,9 +41,10 @@ class InternMeetingServiceTest {
     MeetingSync sync = mock(MeetingSync.class);
     MeetingNotifier notifier = mock(MeetingNotifier.class);
     MeetingMapper mapper = mock(MeetingMapper.class);
+    org.springframework.jdbc.core.JdbcTemplate jdbc = mock(org.springframework.jdbc.core.JdbcTemplate.class);
     com.daf360.rh.service.InternQuestionnaireService questionnaires = mock(com.daf360.rh.service.InternQuestionnaireService.class);
     InternMeetingService service = new InternMeetingService(internRepo, internshipRepo, meetingRepo, planRepo, access, clock,
-            history, sync, notifier, mapper, new ObjectMapper(), questionnaires);
+            history, sync, notifier, mapper, new ObjectMapper(), questionnaires, jdbc);
 
     /** In-memory internship_meetings. */
     List<InternshipMeeting> db = new ArrayList<>();
@@ -622,5 +623,24 @@ class InternMeetingServiceTest {
     @Test void reminderCandidates_cutoffIsOneHourAgo() {
         when(meetingRepo.reminderCandidates(t("2026-12-18T07:00:00Z"))).thenReturn(List.of(1L, 2L));
         assertThat(service.reminderCandidates()).containsExactly(1L, 2L);
+    }
+
+    // ══ Task 7 : calendrier du shell ══
+
+    @Test @SuppressWarnings("unchecked") void calendar_widensTheWindowByOneDayOnEachSide() {
+        SecurityContextHolder.clearContext();   // aucune permission requise
+        service.calendar(SUP, LocalDate.of(2027, 1, 1), LocalDate.of(2027, 1, 31));
+        verify(jdbc).query(eq(InternMeetingService.CALENDAR_SQL), any(org.springframework.jdbc.core.RowMapper.class),
+                eq(SUP), eq(SUP), eq(t("2027-02-02T00:00:00Z")), eq(t("2026-12-31T00:00:00Z")));
+        assertThat(InternMeetingService.CALENDAR_SQL).contains("m.status <> 'CANCELLED'").contains("i.archived = 0")
+                .contains("s.supervisor_user_id = ? OR m.organizer_user_id = ?");
+    }
+
+    @Test void calendar_invalidWindows_are400() {
+        fails(() -> service.calendar(SUP, LocalDate.of(2027, 1, 31), LocalDate.of(2027, 1, 1)), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.calendar(SUP, LocalDate.of(2027, 1, 1), LocalDate.of(2027, 3, 5)), ErrorCode.INTERN_MEETING_INVALID, "62");
+        fails(() -> service.calendar(SUP, null, LocalDate.of(2027, 1, 1)), ErrorCode.INTERN_MEETING_INVALID);
+        fails(() -> service.calendar(SUP, LocalDate.of(2027, 1, 1), null), ErrorCode.INTERN_MEETING_INVALID);
+        verifyNoInteractions(jdbc);
     }
 }

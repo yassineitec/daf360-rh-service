@@ -246,4 +246,56 @@ class InternshipQueryServiceTest {
         assertThat(d.upcomingDays()).isEqualTo(20);
         verifyNoInteractions(jdbc);
     }
+
+    // ── 11 page Profils (V1.1) ──
+    @Test void activeProfiles_onlyInProgress_notArchived_inScope() {
+        service.activeProfiles(null, null, null);
+        Call c = queries().get(0);
+        assertThat(c.sql()).contains("s.status = 'IN_PROGRESS'").contains("i.archived = 0").contains("i.pays_id IN (179)")
+                .contains("ORDER BY i.last_name, i.first_name, i.id").doesNotContain("dep.label_fr = ?");
+        assertThat(c.params()).isEmpty();
+    }
+
+    @Test void activeProfiles_searchAndDepartment_areParameters() {
+        service.activeProfiles(" ben_a% ", " BIM & CAD ", List.of(TN));
+        Call c = queries().get(0);
+        assertThat(c.sql()).contains("i.matricule LIKE ? ESCAPE").contains("dep.label_fr = ?");
+        assertThat(c.params()).containsExactly("%ben\\_a\\%%", "%ben\\_a\\%%", "%ben\\_a\\%%", "%ben\\_a\\%%", "BIM & CAD");
+    }
+
+    @Test void activeProfiles_mapsRowsWithLabels() throws Exception {
+        ResultSet rs = mock(ResultSet.class);
+        when(rs.getLong("intern_id")).thenReturn(5L);
+        when(rs.getString("matricule")).thenReturn("STG-TN-2026-001");
+        when(rs.getString("first_name")).thenReturn("Sami");
+        when(rs.getString("last_name")).thenReturn("Ben Ali");
+        when(rs.getObject("pays_id", Long.class)).thenReturn(TN);
+        when(rs.getLong("internship_id")).thenReturn(50L);
+        when(rs.getString("reference")).thenReturn("ST-TN-2026-001");
+        when(rs.getObject("department_id", Long.class)).thenReturn(4L);
+        when(rs.getObject("supervisor_user_id", Long.class)).thenReturn(20L);
+        when(rs.getObject("start_date", LocalDate.class)).thenReturn(LocalDate.of(2026, 12, 1));
+        when(rs.getObject("end_date", LocalDate.class)).thenReturn(LocalDate.of(2027, 3, 31));
+        when(rs.getObject("effective_end", LocalDate.class)).thenReturn(LocalDate.of(2027, 3, 31));
+        when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class))).thenAnswer(inv -> {
+            RowMapper<?> m = inv.getArgument(1);
+            return List.of(m.mapRow(rs, 0));
+        });
+        when(lookups.departmentLabels(any())).thenReturn(Map.of(4L, "BIM & CAD"));
+        when(lookups.userNames(any())).thenReturn(Map.of(20L, "Ali Encadrant"));
+        when(lookups.paysNames(any())).thenReturn(Map.of(TN, "Tunisie"));
+        List<InternProfileRowDto> out = service.activeProfiles(null, null, null);
+        assertThat(out).containsExactly(new InternProfileRowDto(5L, "STG-TN-2026-001", "Sami", "Ben Ali", TN, "Tunisie",
+                "BIM & CAD", "Ali Encadrant", 50L, "ST-TN-2026-001", LocalDate.of(2026, 12, 1), LocalDate.of(2027, 3, 31),
+                LocalDate.of(2027, 3, 31)));
+    }
+
+    @Test void activeProfiles_withoutReadCode_isForbidden_noCountry_isEmpty() {
+        as("RH_VIEW_MISSIONS");
+        fails(() -> service.activeProfiles(null, null, null), ErrorCode.FORBIDDEN, "non autorisée");
+        as("RH_MANAGE_INTERN_MEETINGS");
+        when(tenantService.resolvePaysList(any())).thenReturn(List.of());
+        assertThat(service.activeProfiles(null, null, null)).isEmpty();
+        verifyNoInteractions(jdbc);
+    }
 }
