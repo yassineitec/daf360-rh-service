@@ -45,6 +45,8 @@ public enum NotificationEntityType {
     CDI_CONVERSION,
     /** Ordre de mission (V154) — MISSION_APPROVED au collaborateur ; lien direct vers le libre-service. */
     MISSION,
+    /** Stage (V157) — réunions de suivi : le lien explicite (Self-Service de l'encadrant ou dossier RH) prime. */
+    INTERNSHIP,
 
     // ── Timesheet (V131) ────────────────────────────────────────────────────────
     // Written by the timesheet app through /api/hr/internal/notifications. Its pages are

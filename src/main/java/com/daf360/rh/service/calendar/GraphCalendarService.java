@@ -25,9 +25,10 @@ import java.util.Optional;
  * Client Microsoft Graph minimal pour les événements calendrier — auth (client
  * credentials, même app registration que GraphSharePointService, permission
  * Calendars.ReadWrite.All déjà accordée) + création/mise à jour/annulation d'un
- * événement avec réunion Teams automatique. Portée volontairement étroite : un
- * seul consommateur (CandidateInterviewService), pas de gestion de salle de
- * réunion physique, pas de récurrence.
+ * événement avec réunion Teams automatique. Portée volontairement étroite : pas
+ * de gestion de salle de
+ * réunion physique, pas de récurrence. Deux consommateurs : CandidateInterviewService
+ * (entretiens) et MeetingSync (réunions de suivi des stagiaires, V157).
  *
  * Conçu pour ne JAMAIS faire échouer l'appelant : toute erreur (config absente,
  * auth invalide, réseau, permissions, événement introuvable) est loguée et
@@ -175,7 +176,7 @@ public class GraphCalendarService {
         return body;
     }
 
-    private boolean isConfigured() {
+    public boolean isConfigured() {
         return notBlank(appProperties.getMsGraphTenantId())
                 && notBlank(appProperties.getMsGraphClientId())
                 && notBlank(appProperties.getMsGraphClientSecret());
