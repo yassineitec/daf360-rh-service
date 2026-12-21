@@ -2,6 +2,7 @@ package com.daf360.rh.internship;
 
 import com.daf360.rh.domain.InternshipMeeting;
 import com.daf360.rh.domain.enums.MeetingStatus;
+import com.daf360.rh.dto.internship.AnswerDto;
 import com.daf360.rh.dto.internship.MeetingDto;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -20,12 +21,18 @@ public class MeetingMapper {
     private final InternLookups lookups;
 
     public List<MeetingDto> toDtos(List<InternshipMeeting> all, LocalDate internshipEnd, ZoneId zone, Instant now) {
-        return toDtos(all, internshipEnd, zone, now, false);
+        return toDtos(all, internshipEnd, zone, now, false, Map.of());
     }
 
     /** {@code questionnaireMissing} : le questionnaire encadrant du stage est dû et pas rempli (réunion de clôture terminée). */
     public List<MeetingDto> toDtos(List<InternshipMeeting> all, LocalDate internshipEnd, ZoneId zone, Instant now,
                                    boolean questionnaireMissing) {
+        return toDtos(all, internshipEnd, zone, now, questionnaireMissing, Map.of());
+    }
+
+    /** {@code pvAnswers} : réponses « PV de réunion » par réunion (InternQuestionnaireService.meetingPvAnswers). */
+    public List<MeetingDto> toDtos(List<InternshipMeeting> all, LocalDate internshipEnd, ZoneId zone, Instant now,
+                                   boolean questionnaireMissing, Map<Long, List<AnswerDto>> pvAnswers) {
         if (all == null || all.isEmpty()) return List.of();
         Set<Long> ids = new HashSet<>();
         for (InternshipMeeting m : all) {
@@ -47,7 +54,8 @@ public class MeetingMapper {
                     m.getReminderCount() == null ? 0 : m.getReminderCount(), m.getLastReminderAt(),
                     upcoming, status == MeetingStatus.DONE && m.getFeedbackAt() == null, limit, zone.getId(),
                     upcoming ? MeetingRules.postponeLowerBound(m, all) : null,
-                    questionnaireMissing && Boolean.TRUE.equals(m.getIsFinal()) && status == MeetingStatus.DONE));
+                    questionnaireMissing && Boolean.TRUE.equals(m.getIsFinal()) && status == MeetingStatus.DONE,
+                    pvAnswers.getOrDefault(m.getId(), List.of())));
         }
         return out;
     }

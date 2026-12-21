@@ -92,7 +92,9 @@ public class InternalPayrollSyncController {
             @RequestParam Long paysId,
             @RequestHeader(value = HEADER, required = false) String key) {
         requireInternalKey(key);
+        // Un stagiaire avec profil (contrat de nature STAGE, V161) reste hors paie : sa gratification vit dans le stage.
         return profileRepo.findByPaysIdAndLifecycleStatusIn(paysId, ACTIVE_STATUSES).stream()
+                .filter(p -> !"STAGE".equals(contractTypeRefs.natureOf(p.getContractTypeId(), p.getPaysId())))
                 .map(this::toDto)
                 .toList();
     }

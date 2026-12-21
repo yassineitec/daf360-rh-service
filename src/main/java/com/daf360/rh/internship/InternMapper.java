@@ -104,7 +104,7 @@ public class InternMapper {
                 i.getStudyLevelValueId(), get(lists, i.getStudyLevelValueId()), i.getAcademicYear(),
                 Boolean.TRUE.equals(i.getArchived()), i.getArchivedAt(), get(users, i.getArchivedBy()),
                 get(users, i.getCreatedBy()), i.getCreatedAt(), get(users, i.getUpdatedBy()), i.getUpdatedAt(),
-                internships, documents, entries);
+                internships, documents, entries, i.getUserId(), lookups.profileIdOfUser(i.getUserId()));
     }
 
     /**

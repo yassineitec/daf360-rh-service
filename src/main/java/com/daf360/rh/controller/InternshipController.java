@@ -3,7 +3,10 @@ package com.daf360.rh.controller;
 import com.daf360.rh.domain.enums.InternshipStatus;
 import com.daf360.rh.dto.internship.*;
 import com.daf360.rh.internship.InternDocumentStore;
+import com.daf360.rh.dto.interview.InterviewReportPdfSource;
 import com.daf360.rh.service.*;
+import com.daf360.rh.service.pdf.PdfDocumentService;
+import com.daf360.rh.service.pdf.PdfGenerationException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ContentDisposition;
@@ -19,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Gestion des stages V1 (spécification du 16/12/2026, design 2026-12-18) et V1.1 (design 2026-12-18-internships-v1.1).
@@ -52,6 +56,10 @@ public class InternshipController {
     private final HrSettingService settings;
     private final InternMeetingService meetings;
     private final InternQuestionnaireService questionnaires;
+    private final InternMeetingPvService meetingPv;
+    private final InternProfileService internProfiles;
+    private final InternTeamsService teams;
+    private final PdfDocumentService pdfDocumentService;
 
     // ── Liste et dossier ──
     @GetMapping("/interns") @PreAuthorize(READ)
@@ -164,6 +172,16 @@ public class InternshipController {
         return queries.planning(new PlanningFilter(from, to, typeId, departmentId, supervisorId, status, archived, paysId));
     }
 
+    /** Calendrier du planning : réunions de suivi des stages filtrés, sur [from, to] (62 jours au plus). */
+    @GetMapping("/planning/meetings") @PreAuthorize(READ)
+    public List<PlanningMeetingDto> planningMeetings(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) Long typeId, @RequestParam(required = false) Long departmentId,
+            @RequestParam(required = false) Long supervisorId, @RequestParam(required = false) List<InternshipStatus> status,
+            @RequestParam(defaultValue = "false") boolean archived, @RequestParam(required = false) List<Long> paysId) {
+        return queries.planningMeetings(new PlanningFilter(from, to, typeId, departmentId, supervisorId, status, archived, paysId));
+    }
+
     @GetMapping("/dashboard") @PreAuthorize(READ)
     public DashboardDto dashboard(@RequestParam(required = false) List<Long> paysId) { return queries.dashboard(paysId); }
 
@@ -176,12 +194,23 @@ public class InternshipController {
     @GetMapping("/settings")
     @PreAuthorize("hasAnyAuthority('RH_VIEW_INTERNS','RH_MANAGE_INTERNS','RH_DELETE_INTERN_DOCUMENTS','RH_SET_INTERNSHIP_END_DATE',"
                   + "'RH_MANAGE_INTERN_MEETINGS','ADMIN_LISTS')")
-    public InternshipSettingsDto getSettings() { return new InternshipSettingsDto(settings.upcomingDays()); }
+    public InternshipSettingsDto getSettings() { return teams.settings(); }
 
     @PutMapping("/settings") @PreAuthorize("hasAuthority('ADMIN_LISTS')")
     public InternshipSettingsDto putSettings(@RequestBody(required = false) InternshipSettingsDto dto, Authentication auth) {
-        return new InternshipSettingsDto(settings.setUpcomingDays(dto == null ? 0 : dto.upcomingDays(), actorId(auth)));
+        if (dto == null || (dto.upcomingDays() == null && dto.teamsEnabled() == null)) settings.setUpcomingDays(0, actorId(auth));
+        if (dto != null && dto.upcomingDays() != null) settings.setUpcomingDays(dto.upcomingDays(), actorId(auth));
+        if (dto != null && dto.teamsEnabled() != null) settings.setTeamsEnabled(dto.teamsEnabled(), actorId(auth));
+        return teams.settings();
     }
+
+    /** Teste Microsoft Graph avec la boîte de l'appelant, sans rien créer. */
+    @PostMapping("/settings/teams/test") @PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public InternTeamsService.TestResult testTeams(Authentication auth) { return teams.test(actorId(auth)); }
+
+    /** Repousse vers Outlook / Teams les réunions à venir restées sans événement (désactivé ou en échec). */
+    @PostMapping("/settings/teams/resync") @PreAuthorize("hasAuthority('ADMIN_LISTS')")
+    public Map<String, Integer> resyncTeams() { return Map.of("count", teams.resyncUpcoming()); }
 
     // ── Encadrant (aucune permission : l'affectation suffit) ──
     @GetMapping("/my-interns")
@@ -193,6 +222,12 @@ public class InternshipController {
     @PutMapping("/my-interns/{internshipId}/appraisal")
     public MyInternDto myAppraisal(@PathVariable Long internshipId, @RequestBody(required = false) TextRequest r, Authentication auth) {
         return supervisor.saveAppraisal(internshipId, r == null ? null : r.text(), actorId(auth));
+    }
+
+    /** « Créer son profil » (V161) : compte + fiche collaborateur + contrat Stage conventionné ; corps {"email": "…"}. */
+    @PostMapping("/interns/{id}/profile") @PreAuthorize(MANAGE)
+    public InternDossierDto createProfile(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body, Authentication auth) {
+        return internProfiles.createProfile(id, body == null ? null : body.get("email"), actorId(auth));
     }
 
     // ── Réunions de suivi (RH) ──
@@ -220,6 +255,10 @@ public class InternshipController {
     public List<MeetingDto> resyncMeeting(@PathVariable Long mid, Authentication auth) {
         return meetings.list(meetings.resync(mid, actorId(auth)));
     }
+
+    /** « Compte rendu (PDF) » du PV d'une réunion (V160) — lecture RH + périmètre. */
+    @GetMapping("/meetings/{mid}/pv/pdf") @PreAuthorize(READ)
+    public ResponseEntity<?> meetingPvPdf(@PathVariable Long mid) { return pvPdf(meetingPv.forHr(mid)); }
 
     // ── Questionnaires (RH) ──
     @GetMapping("/internships/{id}/questionnaires") @PreAuthorize(READ)
@@ -272,6 +311,30 @@ public class InternshipController {
     @GetMapping("/my-meetings/{mid}/questionnaire")
     public QuestionnaireDto myQuestionnaire(@PathVariable Long mid, Authentication auth) {
         return meetings.myQuestionnaire(mid, actorId(auth));
+    }
+
+    /** Questionnaire « PV de réunion » (V160) applicable à une réunion de l'encadrant. */
+    @GetMapping("/my-meetings/{mid}/pv-questionnaire")
+    public QuestionnaireDto myPvQuestionnaire(@PathVariable Long mid, Authentication auth) {
+        return meetings.myPvQuestionnaire(mid, actorId(auth));
+    }
+
+    /** Compte rendu PDF de son propre PV. */
+    @GetMapping("/my-meetings/{mid}/pv/pdf")
+    public ResponseEntity<?> myMeetingPvPdf(@PathVariable Long mid, Authentication auth) {
+        return pvPdf(meetingPv.forSupervisor(mid, actorId(auth)));
+    }
+
+    private ResponseEntity<?> pvPdf(InterviewReportPdfSource source) {
+        try {
+            byte[] pdf = pdfDocumentService.generateInterviewReportPdf(source);
+            return ResponseEntity.ok().contentType(MediaType.APPLICATION_PDF)
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"pv-reunion-suivi-"
+                            + source.interviewId() + "-" + source.reportRank() + ".pdf\"")
+                    .body(pdf);
+        } catch (PdfGenerationException e) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of("error", e.getMessage()));
+        }
     }
 
     @GetMapping("/my-meetings/calendar")

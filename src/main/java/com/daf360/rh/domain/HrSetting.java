@@ -11,6 +11,8 @@ import java.time.OffsetDateTime;
 @Getter @Setter @Builder @NoArgsConstructor @AllArgsConstructor
 public class HrSetting {
     public static final String INTERNSHIP_UPCOMING_DAYS = "INTERNSHIP_UPCOMING_DAYS";
+    /** « true » / « false » : création des réunions Teams pour les réunions de suivi des stages (défaut true). */
+    public static final String INTERNSHIP_TEAMS_ENABLED = "INTERNSHIP_TEAMS_ENABLED";
 
     @Id
     @Column(name = "setting_key", length = 100, columnDefinition = "nvarchar(100)")

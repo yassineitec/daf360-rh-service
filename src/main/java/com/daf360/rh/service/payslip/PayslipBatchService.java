@@ -117,13 +117,20 @@ public class PayslipBatchService {
                 PayslipPageResultDto.builder().pageNumber(pageNumber);
         try {
             // 1) The page's own text (PDF exported by the payroll software).
-            String matricule = PayslipMatriculeExtractor.extract(pageText(document, pageNumber));
+            String text = pageText(document, pageNumber);
+            String matricule = PayslipMatriculeExtractor.extract(text);
+            PayslipAmountsExtractor.Amounts amounts = PayslipAmountsExtractor.extract(text);
             String ocrText = null;
             // 2) Only if that found nothing: OCR of the rendered page (PDF printed as drawings).
             if (matricule == null) {
                 ocrText = ocrService.readPage(document, pageIndex).orElse(null);
                 matricule = PayslipMatriculeExtractor.extract(ocrText);
+                amounts = amounts.orElse(PayslipAmountsExtractor.extract(ocrText));
             }
+            // Amounts are reported on every page, whatever happens next (display only).
+            result.grossSalary(amounts.grossSalary())
+                  .totalContributions(amounts.totalContributions())
+                  .netPay(amounts.netPay());
             boolean readByOcr = ocrText != null && matricule != null;
             result.matricule(matricule).readBy(matricule == null ? null : (readByOcr ? READ_BY_OCR : READ_BY_TEXT));
 

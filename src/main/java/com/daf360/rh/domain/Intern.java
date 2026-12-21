@@ -75,6 +75,10 @@ public class Intern {
     @Column(name = "archived_by")
     private Long archivedBy;
 
+    /** Compte (dbo.Users) du profil collaborateur créé pour ce stagiaire (V161) ; null = pas de profil. */
+    @Column(name = "user_id")
+    private Long userId;
+
     @Column(name = "created_by", nullable = false)
     private Long createdBy;
 

@@ -319,6 +319,7 @@ public class InternMeetingService {
         if (Boolean.TRUE.equals(m.getIsFinal())) {
             questionnaires.saveSupervisorAnswers(c.s(), m, req.answers(), callerId);   // refuse AVANT d'écrire le retour
         }
+        questionnaires.saveMeetingAnswers(c.s(), m, req.pvAnswers(), callerId);      // PV de réunion (V160), même règle
         m.setFeedbackText(text);
         m.setFeedbackBy(callerId);
         m.setFeedbackAt(clock.now());
@@ -327,7 +328,7 @@ public class InternMeetingService {
         m.setUpdatedAt(clock.now());
         meetingRepo.save(m);
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.MEETING_FEEDBACK,
-                "Retour encadrant sur la " + MeetingNotifier.label(m) + (Boolean.TRUE.equals(m.getIsFinal()) ? " (questionnaire de clôture rempli)" : ""),
+                "PV de l'encadrant sur la " + MeetingNotifier.label(m) + (Boolean.TRUE.equals(m.getIsFinal()) ? " (questionnaire de clôture rempli)" : ""),
                 callerId);
         notifier.feedbackGiven(c.intern(), c.s(), m, callerId);
         return c.s().getId();
@@ -341,6 +342,15 @@ public class InternMeetingService {
         return Boolean.TRUE.equals(m.getIsFinal())
                 ? questionnaires.applicable(QuestionAudience.SUPERVISOR, s.getTypeValueId(), s.getDepartmentId())
                 : QuestionnaireDto.none(QuestionAudience.SUPERVISOR);
+    }
+
+    /** Questionnaire « PV de réunion » (V160) applicable à cette réunion, quelle qu'elle soit ; aucun = synthèse seule. */
+    @Transactional(readOnly = true)
+    public QuestionnaireDto myPvQuestionnaire(Long meetingId, Long callerId) {
+        InternshipMeeting m = meetingRepo.findById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Internship s = internshipRepo.findById(m.getInternshipId())
+                .filter(x -> Objects.equals(x.getSupervisorUserId(), callerId)).orElseThrow(() -> meetingNotFound(meetingId));
+        return questionnaires.applicable(QuestionAudience.MEETING, s.getTypeValueId(), s.getDepartmentId());
     }
 
     record SCtx(Intern intern, Internship s, InternshipMeeting m) {}
@@ -571,8 +581,9 @@ public class InternMeetingService {
     private List<MeetingDto> dtos(Internship s, Intern intern) {
         List<InternshipMeeting> all = meetingRepo.findByInternshipIdOrderByStartAtAscIdAsc(s.getId());
         boolean finalCommented = all.stream().anyMatch(m -> Boolean.TRUE.equals(m.getIsFinal()) && m.getFeedbackAt() != null);
+        Map<Long, List<AnswerDto>> pv = questionnaires.meetingPvAnswers(all.stream().map(InternshipMeeting::getId).toList());
         return mapper.toDtos(all, s.effectiveEndDate(), clock.zone(intern.getPaysId()), clock.now().toInstant(),
-                finalCommented && questionnaires.supervisorAnswersMissing(s));
+                finalCommented && questionnaires.supervisorAnswersMissing(s), pv == null ? Map.of() : pv);
     }
 
     private String local(OffsetDateTime t, Intern intern) { return t.atZoneSameInstant(clock.zone(intern.getPaysId())).format(DATE_TIME_FR); }

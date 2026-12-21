@@ -1,6 +1,7 @@
 package com.daf360.rh.service;
 
 import com.daf360.rh.domain.enums.InternshipStatus;
+import com.daf360.rh.domain.enums.MeetingStatus;
 import com.daf360.rh.dto.internship.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
@@ -18,6 +19,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -94,7 +96,7 @@ public class InternshipQueryService {
                 FROM s
                 JOIN dbo.interns i ON i.id = s.intern_id
                 LEFT JOIN dbo.departments dep ON dep.id = s.department_id
-                WHERE s.status = 'IN_PROGRESS' AND i.archived = 0""");
+                WHERE s.status = 'IN_PROGRESS' AND i.archived = 0 AND i.user_id IS NULL""");   // avec profil : dans l'annuaire (V161)
         if (paysIds != null) sql.append(" AND i.pays_id IN (").append(joinIds(paysIds)).append(")");
         if (search != null && !search.isBlank()) {
             String like = "%" + escapeLike(search.trim()) + "%";
@@ -133,6 +135,51 @@ public class InternshipQueryService {
         appendCommon(sql, p, f.typeId(), f.departmentId(), f.supervisorId(), f.status(), f.from(), f.to());
         sql.append(" ORDER BY s.start_date, s.id");
         return planningItems(sql.toString(), p);
+    }
+
+    /**
+     * Réunions de suivi des stages du planning (mêmes filtres, même périmètre pays) dont le début tombe dans
+     * [from, to] — bornes élargies d'un jour pour couvrir tous les fuseaux, le front recoupe dans le fuseau du stagiaire.
+     */
+    public List<PlanningMeetingDto> planningMeetings(PlanningFilter f) {
+        if (f.from() == null || f.to() == null) {
+            throw new AppException(ErrorCode.INTERNSHIP_INVALID_PERIOD, "Période requise : « du » et « au »");
+        }
+        if (f.from().plusDays(62).isBefore(f.to())) {
+            throw new AppException(ErrorCode.INTERNSHIP_INVALID_PERIOD, "Période trop longue (62 jours au plus)");
+        }
+        Map<Long, PlanningItemDto> byInternship = new LinkedHashMap<>();
+        planning(f).forEach(it -> byInternship.put(it.internshipId(), it));
+        if (byInternship.isEmpty()) return List.of();
+        record Row(Long id, Long internshipId, int seq, OffsetDateTime startAt, OffsetDateTime endAt, boolean isFinal,
+                   String status, String joinUrl, Long paysId) {}
+        String sql = "SELECT m.id, m.internship_id, m.seq, m.start_at, m.end_at, m.is_final, m.status, m.join_url, i.pays_id"
+                + " FROM dbo.internship_meetings m"
+                + " JOIN dbo.internships t ON t.id = m.internship_id"
+                + " JOIN dbo.interns i ON i.id = t.intern_id"
+                + " WHERE m.internship_id IN (" + joinIds(byInternship.keySet()) + ")"
+                + " AND m.start_at >= ? AND m.start_at < ?"
+                + " ORDER BY m.start_at, m.id";
+        List<Row> rows = jdbc.query(sql,
+                (rs, n) -> new Row(rs.getLong("id"), rs.getLong("internship_id"), rs.getInt("seq"),
+                        rs.getObject("start_at", OffsetDateTime.class), rs.getObject("end_at", OffsetDateTime.class),
+                        rs.getBoolean("is_final"), rs.getString("status"), rs.getString("join_url"),
+                        rs.getObject("pays_id", Long.class)),
+                f.from().minusDays(1).atStartOfDay().atOffset(ZoneOffset.UTC),
+                f.to().plusDays(2).atStartOfDay().atOffset(ZoneOffset.UTC));
+        OffsetDateTime now = clock.now();
+        Map<Long, String> zones = new HashMap<>();
+        return rows.stream().map(r -> {
+            PlanningItemDto it = byInternship.get(r.internshipId());
+            MeetingStatus st = MeetingStatus.valueOf(r.status());
+            if ((st == MeetingStatus.PLANNED || st == MeetingStatus.POSTPONED) && r.endAt() != null && !r.endAt().isAfter(now)) {
+                st = MeetingStatus.DONE;
+            }
+            String zone = zones.computeIfAbsent(r.paysId() == null ? -1L : r.paysId(),
+                    k -> clock.zone(k < 0 ? null : k).getId());
+            return new PlanningMeetingDto(r.id(), r.internshipId(), it.reference(), it.internId(), it.internName(), r.seq(),
+                    r.startAt(), r.endAt(), r.isFinal(), st, r.joinUrl(), zone);
+        }).toList();
     }
 
     // ── Tableau de bord ──────────────────────────────────────────────────────

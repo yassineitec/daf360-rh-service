@@ -28,7 +28,7 @@ import java.util.stream.Collectors;
 /**
  * Questionnaires des stages (design V1.1 §3) : jeux de questions configurables par public (encadrant / RH), type de
  * stage et département (administration, ADMIN_LISTS vérifié par le contrôleur — les jeux sont globaux) ; choix du jeu
- * applicable (le plus spécifique) ; réponses de l'encadrant (réunion de clôture) et du RH (clôture du stage).
+ * applicable (le plus spécifique) ; réponses de l'encadrant (PV de chaque réunion, réunion de clôture) et du RH (clôture du stage).
  * Libellé, type et ordre des questions sont copiés dans les réponses : modifier ou supprimer un jeu les garde lisibles.
  */
 @Service
@@ -136,6 +136,41 @@ public class InternQuestionnaireService {
         store(s.getId(), QuestionAudience.SUPERVISOR, m.getId(), ok, callerId);
     }
 
+    /**
+     * PV d'une réunion de suivi (V160) : questionnaire « PV de réunion » applicable (s'il en existe un), rattaché à la
+     * réunion. Contrôle puis REMPLACE les réponses PV de cette réunion ; aucun questionnaire actif = rien à enregistrer.
+     */
+    public void saveMeetingAnswers(Internship s, InternshipMeeting m, List<AnswerRequest> answers, Long callerId) {
+        QuestionnaireDto q = applicable(QuestionAudience.MEETING, s.getTypeValueId(), s.getDepartmentId());
+        if (q.setId() == null) return;
+        List<QuestionnaireRules.Validated> ok = QuestionnaireRules.validate(q.questions(), answers);   // avant toute écriture
+        answerRepo.deleteByMeetingIdAndAudience(m.getId(), QuestionAudience.MEETING);
+        store(s.getId(), QuestionAudience.MEETING, m.getId(), ok, callerId);
+    }
+
+    /** Réponses « PV de réunion » par réunion, pour MeetingDto.pvAnswers — une requête quel que soit le nombre de réunions. */
+    @Transactional(readOnly = true)
+    public Map<Long, List<AnswerDto>> meetingPvAnswers(Collection<Long> meetingIds) {
+        if (meetingIds == null || meetingIds.isEmpty()) return Map.of();
+        List<InternQuestionAnswer> all = answerRepo.findByMeetingIdInOrderBySortOrderAscIdAsc(meetingIds).stream()
+                .filter(a -> a.getAudience() == QuestionAudience.MEETING).toList();
+        if (all.isEmpty()) return Map.of();
+        Map<Long, String> names = lookups.userNames(all.stream().map(InternQuestionAnswer::getAnsweredBy).filter(Objects::nonNull)
+                .collect(Collectors.toSet()));
+        Map<Long, List<AnswerDto>> out = new HashMap<>();
+        for (InternQuestionAnswer a : all) out.computeIfAbsent(a.getMeetingId(), k -> new ArrayList<>()).add(answerDto(a, names));
+        return out;
+    }
+
+    /** Pour le compte rendu PDF : réponses PV de la réunion, puis celles du questionnaire de clôture (même réunion). */
+    @Transactional(readOnly = true)
+    public List<InternQuestionAnswer> answersOfMeeting(Long meetingId) {
+        List<InternQuestionAnswer> all = answerRepo.findByMeetingIdInOrderBySortOrderAscIdAsc(List.of(meetingId));
+        List<InternQuestionAnswer> out = new ArrayList<>(all.stream().filter(a -> a.getAudience() == QuestionAudience.MEETING).toList());
+        out.addAll(all.stream().filter(a -> a.getAudience() == QuestionAudience.SUPERVISOR).toList());
+        return out;
+    }
+
     /** Questionnaire encadrant dû et pas encore rempli pour ce stage (voir {@link #missingSupervisorAnswers}). */
     @Transactional(readOnly = true)
     public boolean supervisorAnswersMissing(Internship s) {
@@ -187,7 +222,7 @@ public class InternQuestionnaireService {
 
     private Clean clean(QuestionSetRequest req) {
         if (req == null) throw invalid("Questionnaire obligatoire");
-        if (req.audience() == null) throw invalid("Public du questionnaire obligatoire (encadrant ou RH)");
+        if (req.audience() == null) throw invalid("Public du questionnaire obligatoire (PV de réunion, encadrant ou RH)");
         String label = trim(req.label());
         if (label == null) throw invalid("Libellé du questionnaire obligatoire");
         if (label.length() > QuestionnaireRules.SET_LABEL_MAX) {

@@ -176,6 +176,40 @@ public class GraphCalendarService {
         return body;
     }
 
+    /** Résultat de {@link #testMailbox} : étape atteinte + message technique (jamais de secret). */
+    public record ConnectionTest(String result, String detail) {}
+
+    /**
+     * Teste la connexion de bout en bout sans rien créer : jeton (tenant, client id, secret) puis lecture
+     * du calendrier de cette boîte (permission Calendars + boîte Microsoft 365 existante).
+     * result : NOT_CONFIGURED, TOKEN_FAILED, NO_EMAIL, MAILBOX_NOT_FOUND, FORBIDDEN, FAILED ou OK.
+     */
+    public ConnectionTest testMailbox(String email) {
+        if (!isConfigured()) return new ConnectionTest("NOT_CONFIGURED", null);
+        String token;
+        try {
+            synchronized (this) { cachedToken = null; tokenExpiresAt = Instant.EPOCH; }
+            token = getAccessToken();
+        } catch (Exception e) {
+            return new ConnectionTest("TOKEN_FAILED", e.getMessage());
+        }
+        if (email == null || email.isBlank()) return new ConnectionTest("NO_EMAIL", null);
+        try {
+            restClient.get()
+                    .uri(GRAPH_BASE + "/users/" + email.trim() + "/calendar?$select=id,name")
+                    .header("Authorization", "Bearer " + token)
+                    .retrieve()
+                    .toBodilessEntity();
+            return new ConnectionTest("OK", email.trim());
+        } catch (HttpClientErrorException.NotFound e) {
+            return new ConnectionTest("MAILBOX_NOT_FOUND", email.trim());
+        } catch (HttpClientErrorException.Forbidden | HttpClientErrorException.Unauthorized e) {
+            return new ConnectionTest("FORBIDDEN", e.getStatusText());
+        } catch (Exception e) {
+            return new ConnectionTest("FAILED", e.getMessage());
+        }
+    }
+
     public boolean isConfigured() {
         return notBlank(appProperties.getMsGraphTenantId())
                 && notBlank(appProperties.getMsGraphClientId())

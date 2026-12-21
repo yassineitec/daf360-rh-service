@@ -1,5 +1,6 @@
 package com.daf360.rh.internship;
 
+import com.daf360.rh.service.HrSettingService;
 import com.daf360.rh.service.calendar.GraphCalendarService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -55,8 +56,17 @@ public class MeetingSync {
     private final GraphCalendarService graph;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate requiresNew;
+    /** Réglage Admin › Stages « Réunions Teams » ; null (tests) = activé. */
+    private final HrSettingService settings;
 
     public MeetingSync(GraphCalendarService graph, JdbcTemplate jdbc, PlatformTransactionManager transactionManager) {
+        this(graph, jdbc, transactionManager, null);
+    }
+
+    @Autowired
+    public MeetingSync(GraphCalendarService graph, JdbcTemplate jdbc, PlatformTransactionManager transactionManager,
+                       HrSettingService settings) {
+        this.settings = settings;
         this.graph = graph;
         this.jdbc = jdbc;
         this.requiresNew = new TransactionTemplate(transactionManager);
@@ -127,7 +137,7 @@ public class MeetingSync {
         List<Row> rows = jdbc.query(LOAD_SQL, (rs, n) -> Row.of(rs), meetingId);
         if (rows.isEmpty() || "CANCELLED".equals(rows.get(0).status())) return;
         Row r = rows.get(0);
-        if (!graph.isConfigured()) { status(meetingId, "DISABLED", null); return; }
+        if (!graph.isConfigured() || (settings != null && !settings.teamsEnabled())) { status(meetingId, "DISABLED", null); return; }
         String organizer = notBlank(r.graphOrganizer()) ? r.graphOrganizer() : r.organizerEmail();
         if (!notBlank(organizer)) { status(meetingId, "FAILED", NO_ORGANIZER_EMAIL); return; }
         List<String> attendees = notBlank(r.supervisorEmail()) ? List.of(r.supervisorEmail()) : List.of();

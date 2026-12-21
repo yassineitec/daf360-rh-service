@@ -26,6 +26,13 @@ public class InternLookups {
         return labels("SELECT id, COALESCE(fullName, username, email) AS label FROM Users WHERE id IN (", ids);
     }
 
+    /** Fiche collaborateur (employee_profiles.id) d'un compte, ou null. */
+    public Long profileIdOfUser(Long userId) {
+        if (userId == null) return null;
+        List<Long> ids = jdbc.queryForList("SELECT TOP 1 id FROM employee_profiles WHERE user_id = ? AND (deleted = 0 OR deleted IS NULL)", Long.class, userId);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
     /** id → libellé français d'une valeur de liste paramétrable. */
     public Map<Long, String> listLabels(Collection<Long> ids) {
         return labels("SELECT id, label_fr AS label FROM configurable_list_values WHERE id IN (", ids);

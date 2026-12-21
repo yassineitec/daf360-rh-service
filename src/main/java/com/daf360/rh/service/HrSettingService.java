@@ -26,6 +26,24 @@ public class HrSettingService {
         }).orElse(DEFAULT_UPCOMING_DAYS);
     }
 
+    /** Réunions Teams des stages activées ? Absent ou illisible = oui (comportement d'avant le réglage). */
+    @Transactional(readOnly = true)
+    public boolean teamsEnabled() {
+        return repo.findById(HrSetting.INTERNSHIP_TEAMS_ENABLED).map(HrSetting::getValue)
+                .map(v -> !"false".equalsIgnoreCase(v.trim())).orElse(true);
+    }
+
+    @Transactional
+    public boolean setTeamsEnabled(boolean enabled, Long callerId) {
+        HrSetting s = repo.findById(HrSetting.INTERNSHIP_TEAMS_ENABLED).orElseGet(() -> HrSetting.builder()
+                .key(HrSetting.INTERNSHIP_TEAMS_ENABLED)
+                .description("Stages — réunions de suivi créées dans Outlook avec un lien Teams (true/false)").build());
+        s.setValue(String.valueOf(enabled));
+        s.setUpdatedBy(callerId);
+        repo.save(s);
+        return enabled;
+    }
+
     @Transactional
     public int setUpcomingDays(int days, Long callerId) {
         if (days < 1 || days > 365) throw new AppException(ErrorCode.INTERN_INVALID, "Horizon : entre 1 et 365 jours");

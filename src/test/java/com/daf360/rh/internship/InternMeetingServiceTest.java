@@ -366,7 +366,7 @@ class InternMeetingServiceTest {
         as("RH_VIEW_INTERNS");
         InternshipMeeting m1 = existing(1, 1, "2027-01-04T09:00:00Z", MeetingStatus.PLANNED);
         service.list(50L);
-        verify(mapper).toDtos(List.of(m1), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false);
+        verify(mapper).toDtos(List.of(m1), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false, Map.of());
     }
 
     @Test void list_withoutReadCode_is403_outOfScope_is404() {
@@ -420,7 +420,7 @@ class InternMeetingServiceTest {
     @Test void myMeetings_onlyForTheSupervisor() {
         twoMeetings();
         service.myMeetings(50L, SUP);
-        verify(mapper).toDtos(List.of(m1, m2), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false);
+        verify(mapper).toDtos(List.of(m1, m2), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), false, Map.of());
         fails(() -> service.myMeetings(50L, 21L), ErrorCode.INTERNSHIP_NOT_FOUND);
     }
 
@@ -749,7 +749,7 @@ class InternMeetingServiceTest {
         fin.setIsFinal(true); fin.setFeedbackAt(t("2027-01-04T11:00:00Z"));
         when(questionnaires.supervisorAnswersMissing(stage)).thenReturn(true);
         service.list(50L);
-        verify(mapper).toDtos(List.of(fin), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), true);
+        verify(mapper).toDtos(List.of(fin), LocalDate.of(2027, 3, 31), TUNIS, NOW.toInstant(), true, Map.of());
     }
 
     // M6 — pas de verrou pour un autre que l'encadrant

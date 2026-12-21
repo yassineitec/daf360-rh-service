@@ -3,6 +3,8 @@ package com.daf360.rh.dto.payslip;
 import lombok.Builder;
 import lombok.Data;
 
+import java.math.BigDecimal;
+
 /** Outcome for one page of a processed payslip batch PDF. */
 @Data
 @Builder
@@ -28,4 +30,10 @@ public class PayslipPageResultDto {
 
     /** Set when status != SUCCESS. */
     private String errorMessage;
+
+    /** Amounts printed on the page (see PayslipAmountsExtractor) — read on every page,
+     *  whatever its status; null when not found. Display only. */
+    private BigDecimal grossSalary;
+    private BigDecimal totalContributions;
+    private BigDecimal netPay;
 }
