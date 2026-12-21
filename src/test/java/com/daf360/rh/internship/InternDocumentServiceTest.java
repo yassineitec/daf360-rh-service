@@ -48,8 +48,9 @@ class InternDocumentServiceTest {
     InternHistoryWriter history = new InternHistoryWriter(historyRepo);
     InternMapper mapper = mock(InternMapper.class);
     InternLookups lookups = mock(InternLookups.class);
+    InternDocumentMirror mirror = mock(InternDocumentMirror.class);
     InternDocumentService service = new InternDocumentService(docRepo, internRepo, internshipRepo, store, access,
-            listTypeRepo, listValueRepo, history, mapper, lookups);
+            listTypeRepo, listValueRepo, history, mapper, lookups, mirror);
 
     Intern tn, eg, archived;
     MockMultipartFile file = new MockMultipartFile("file", "cv.pdf", "application/pdf", new byte[]{'%', 'P', 'D', 'F'});

@@ -90,6 +90,18 @@ public class InternDocumentStore {
         }
     }
 
+    /** Remet sur le disque un fichier récupéré de SharePoint (cache local), sans jamais échouer. */
+    public void restore(String relativePath, byte[] bytes) {
+        if (relativePath == null || bytes == null) return;
+        try {
+            Path target = resolve(relativePath);
+            Files.createDirectories(target.getParent());
+            Files.write(target, bytes);
+        } catch (Exception e) {
+            log.warn("Intern document {} not re-cached: {}", relativePath, e.getMessage());
+        }
+    }
+
     /** Deletes the file — after the commit when a transaction is active, immediately otherwise. */
     public void delete(String relativePath) {
         if (relativePath == null) return;

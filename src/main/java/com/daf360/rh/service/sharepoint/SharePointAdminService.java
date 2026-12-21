@@ -69,7 +69,7 @@ public class SharePointAdminService {
             return saveLocation(paysId, known.get(), pathTemplate, actorId);
         }
         String code = kindCode == null ? "" : kindCode.trim().toUpperCase(java.util.Locale.ROOT);
-        if (documentTypeService.validate(paysId, code).isEmpty()) {
+        if (!SharePointLocationService.INTERN_DOCUMENT.equals(code) && documentTypeService.validate(paysId, code).isEmpty()) {
             return List.of("SHAREPOINT.TEMPLATE.UNKNOWN_KIND");
         }
         List<String> problems = new java.util.ArrayList<>();

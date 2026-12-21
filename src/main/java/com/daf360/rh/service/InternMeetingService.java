@@ -245,6 +245,23 @@ public class InternMeetingService {
 
     public Long postpone(Long meetingId, PostponeRequest req, Long callerId) {
         SCtx c = lockForSupervisor(meetingId, callerId);
+        return doPostpone(c, req, callerId, false);
+    }
+
+    /**
+     * Report d'UNE réunion par le RH (onglet Réunions du dossier) : mêmes règles que l'encadrant (pas commencée, entre la
+     * réunion précédente et la suivante, au plus tard le dernier jour du stage, durée conservée, motif obligatoire) ;
+     * l'encadrant est prévenu. Droit MEETINGS + périmètre, comme l'annulation.
+     */
+    public Long postponeByHr(Long meetingId, PostponeRequest req, Long callerId) {
+        Long internshipId = meetingRepo.findInternshipIdById(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        Ctx w = lockForWrite(internshipId);
+        InternshipMeeting m = meetingRepo.findByIdForUpdate(meetingId).orElseThrow(() -> meetingNotFound(meetingId));
+        if (Boolean.TRUE.equals(w.s().getClosed())) throw transition("Stage clôturé : report impossible");
+        return doPostpone(new SCtx(w.intern(), w.s(), m), req, callerId, true);
+    }
+
+    private Long doPostpone(SCtx c, PostponeRequest req, Long callerId, boolean byHr) {
         InternshipMeeting m = c.m();
         Instant now = clock.now().toInstant();
         if (!MeetingRules.upcoming(m, now)) throw transition("Seule une réunion pas encore commencée peut être reportée");
@@ -289,7 +306,8 @@ public class InternMeetingService {
         history.write(c.intern().getId(), c.s().getId(), InternshipEvent.MEETING_POSTPONED,
                 "Réunion de suivi n° " + m.getSeq() + " reportée du " + old.atZoneSameInstant(zone).format(DATE_TIME_FR)
                         + " au " + start.atZoneSameInstant(zone).format(DATE_TIME_FR) + " — " + reason, callerId);
-        notifier.postponed(c.intern(), c.s(), m, old, callerId);
+        if (byHr) notifier.postponedByHr(c.intern(), c.s(), m, old, callerId);
+        else notifier.postponed(c.intern(), c.s(), m, old, callerId);
         sync.pushAfterCommit(List.of(m.getId()));
         return c.s().getId();
     }

@@ -55,6 +55,10 @@ public class InternDocument {
     @Column(name = "deleted_at", columnDefinition = "DATETIMEOFFSET(6)")
     private OffsetDateTime deletedAt;
 
+    /** Copie SharePoint (V162), écrite par InternDocumentMirror après un dépôt réussi ; null = pas de copie. */
+    @Column(name = "sharepoint_path", length = 1000, columnDefinition = "nvarchar(1000)")
+    private String sharepointPath;
+
     @PrePersist
     void prePersist() { if (uploadedAt == null) uploadedAt = OffsetDateTime.now(); }
 }

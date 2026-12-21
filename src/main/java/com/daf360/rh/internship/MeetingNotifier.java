@@ -60,6 +60,20 @@ public class MeetingNotifier {
         send("INTERN_MEETING_POSTPONED", intern, s, m.getOrganizerUserId(), actorId, DOSSIER_LINK + intern.getId(), vars);
     }
 
+    /**
+     * Report fait par le RH : même événement, adressé à l'ENCADRANT. Le modèle dit « {supervisorName} a reporté… » :
+     * on y met le nom du RH qui a reporté, pour que le texte reste juste sans nouveau modèle.
+     */
+    public void postponedByHr(Intern intern, Internship s, InternshipMeeting m, OffsetDateTime oldStart, Long actorId) {
+        Map<String, String> vars = base(intern, s, m, actorId);
+        ZoneId zone = clock.zone(intern.getPaysId());
+        vars.put("oldDate", oldStart == null ? "—" : oldStart.atZoneSameInstant(zone).format(DATE_TIME));
+        vars.put("newDate", m.getStartAt().atZoneSameInstant(zone).format(DATE_TIME));
+        vars.put("reason", m.getPostponeReason() == null ? "—" : m.getPostponeReason());
+        if (actorId != null) vars.put("supervisorName", name(lookups.userNames(Set.of(actorId)), actorId));
+        send("INTERN_MEETING_POSTPONED", intern, s, s.getSupervisorUserId(), actorId, SELF_SERVICE_LINK + s.getId(), vars);
+    }
+
     /** Relance (job, pas d'acteur) : à l'encadrant, n° de relance. */
     public void reminder(Intern intern, Internship s, InternshipMeeting m) {
         Map<String, String> vars = base(intern, s, m, null);

@@ -439,6 +439,29 @@ class InternMeetingServiceTest {
         verify(sync).pushAfterCommit(List.of(1L));
     }
 
+    @Test void postponeByHr_sameRules_supervisorNotified() {
+        twoMeetings();
+        as("RH_MANAGE_INTERN_MEETINGS");
+        OffsetDateTime old = m1.getStartAt();
+        assertThat(service.postponeByHr(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "Indisponible"), ME)).isEqualTo(50L);
+        assertThat(m1.getStatus()).isEqualTo(MeetingStatus.POSTPONED);
+        assertThat(m1.getEndAt()).isEqualTo(t("2027-01-06T15:00:00Z"));
+        assertThat(m1.getPostponedBy()).isEqualTo(ME);
+        verify(notifier).postponedByHr(intern, stage, m1, old, ME);
+        verify(notifier, never()).postponed(any(), any(), any(), any(), any());
+        verify(sync).pushAfterCommit(List.of(1L));
+        fails(() -> service.postponeByHr(2L, new PostponeRequest(t("2027-04-01T08:00:00Z"), "x"), ME),
+                ErrorCode.INTERN_MEETING_INVALID, "fin du stage");
+    }
+
+    @Test void postponeByHr_withoutTheMeetingsRight_isRefused() {
+        twoMeetings();
+        as("RH_VIEW_INTERNS");
+        assertThatThrownBy(() -> service.postponeByHr(1L, new PostponeRequest(t("2027-01-06T14:00:00Z"), "x"), ME))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(m1.getStatus()).isEqualTo(MeetingStatus.PLANNED);
+    }
+
     @Test void postpone_atOrAfterTheNextMeeting_is400() {
         twoMeetings();
         fails(() -> service.postpone(1L, new PostponeRequest(t("2027-01-11T09:00:00Z"), "x"), SUP),

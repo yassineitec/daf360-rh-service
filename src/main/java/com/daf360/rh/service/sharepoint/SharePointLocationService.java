@@ -33,6 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
 @RequiredArgsConstructor
 public class SharePointLocationService {
 
+    /** Racine du dossier d'un stagiaire (V162) — ni DocKind ni type de document collaborateur, accepté tel quel. */
+    public static final String INTERN_DOCUMENT = "INTERN_DOCUMENT";
+
     /** Config changes come from an admin form, not from traffic, so a short TTL is plenty —
      *  its real job is to keep a 130-employee batch resolve from issuing 130 identical
      *  queries, not to hide a slow table. */

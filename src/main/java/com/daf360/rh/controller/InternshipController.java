@@ -251,6 +251,12 @@ public class InternshipController {
         return meetings.list(meetings.cancel(mid, r == null ? null : r.reason(), actorId(auth)));
     }
 
+    /** Report d'une seule réunion par le RH (l'encadrant a /my-meetings/{mid}/postpone). */
+    @PostMapping("/meetings/{mid}/postpone") @PreAuthorize(MEETINGS)
+    public List<MeetingDto> postponeMeeting(@PathVariable Long mid, @RequestBody(required = false) PostponeRequest r, Authentication auth) {
+        return meetings.list(meetings.postponeByHr(mid, r, actorId(auth)));
+    }
+
     @PostMapping("/meetings/{mid}/resync") @PreAuthorize(MEETINGS)
     public List<MeetingDto> resyncMeeting(@PathVariable Long mid, Authentication auth) {
         return meetings.list(meetings.resync(mid, actorId(auth)));

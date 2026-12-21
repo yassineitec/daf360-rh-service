@@ -48,6 +48,7 @@ public class InternDocumentService {
     private final InternHistoryWriter history;
     private final InternMapper mapper;
     private final InternLookups lookups;
+    private final com.daf360.rh.internship.InternDocumentMirror mirror;
 
     public InternDocumentDto upload(Long internId, Long typeId, Long internshipId, MultipartFile file, Long callerId) {
         Intern intern = internRepo.findByIdForUpdate(internId).orElseThrow(() -> InternAccess.notFound(internId));
@@ -67,6 +68,7 @@ public class InternDocumentService {
                 .storagePath(stored.relativePath()).uploadedBy(callerId).uploadedAt(OffsetDateTime.now()).deleted(false).build());
         Map<Long, String> lists = lookups.listLabels(List.of(typeId));
         history.write(internId, internshipId, InternshipEvent.DOCUMENT_ADDED, label(lists, d), callerId);
+        mirror.mirrorAfterCommit(d.getId());   // copie SharePoint, après le commit, sans jamais bloquer l'ajout
         return mapper.document(d, intern, refs, lists, lookups.userNames(List.of(callerId)));
     }
 
@@ -94,7 +96,15 @@ public class InternDocumentService {
         Intern intern = internRepo.findById(d.getInternId()).orElseThrow(() -> notFound(docId));
         access.requireRead(intern);
         if (Boolean.TRUE.equals(d.getDeleted())) throw notFound(docId);
-        return store.read(d.getStoragePath(), d.getFileName(), d.getContentType());
+        try {
+            return store.read(d.getStoragePath(), d.getFileName(), d.getContentType());
+        } catch (AppException e) {
+            // Fichier local disparu (conteneur recréé…) : la copie SharePoint, remise en cache sur le disque.
+            if (e.getErrorCode() != ErrorCode.INTERN_DOCUMENT_NOT_FOUND) throw e;
+            byte[] bytes = mirror.fetch(d.getSharepointPath()).orElseThrow(() -> e);
+            store.restore(d.getStoragePath(), bytes);
+            return new InternDocumentStore.Payload(bytes, d.getFileName(), d.getContentType());
+        }
     }
 
     private void assertDocumentType(Long typeId) {
