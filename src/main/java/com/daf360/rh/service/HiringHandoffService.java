@@ -26,8 +26,8 @@ import java.util.Map;
  *   <li><b>IT provisioning</b> — the file is opened here (it used to be opened when RH validated
  *       the candidature, before any offer, so IT saw candidates who were still negotiating);</li>
  *   <li><b>onboarding</b> — the candidate goes to HR_IN_PROGRESS and appears in the onboarding
- *       list at once. RH fills the wizard while IT works; only the final « Créer le profil »
- *       waits for the Microsoft 365 account IT creates (OnboardingService checks it).</li>
+ *       list at once, but the file stays LOCKED until IT assigns the Microsoft 365 email
+ *       (OnboardingService#requireItReady, 2026-12-22); RH can remind IT from the file.</li>
  * </ul>
  * The CANDIDATE_ACCEPTED routing event (IT + HR) moves here with the IT file it announces.
  */

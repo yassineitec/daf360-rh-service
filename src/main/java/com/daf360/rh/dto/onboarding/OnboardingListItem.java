@@ -22,6 +22,8 @@ public class OnboardingListItem {
     private ItProvisioningStatus itProvisioningStatus;
     private OffsetDateTime ms365EmailCreatedAt;
     private Long itProvisioningId;
+    /** IT has not assigned the Microsoft 365 email yet: the file is locked (V163). */
+    private boolean itBlocked;
     /**
      * Canonical GENDER value_code (MALE/FEMALE/OTHER/…), passed through so the list can
      * show a gendered avatar instead of initials. Nullable — the UI falls back to initials.

@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
 public class CandidateActivityService {
 
     private static final Set<String> IT_ACTIONS = Set.of(
-            "UPDATE_IT_PROVISIONING", "SUBMIT_MS365_EMAIL", "COMPLETE_IT_PROVISIONING");
+            "UPDATE_IT_PROVISIONING", "SUBMIT_MS365_EMAIL", "COMPLETE_IT_PROVISIONING", "REMIND_IT_PROVISIONING");
 
     /** Facts that repeat another one or mean nothing on screen. */
     private static final Set<String> HIDDEN_FACTS = Set.of("interviewTypeEn", "text");

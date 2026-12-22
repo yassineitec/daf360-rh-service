@@ -50,6 +50,10 @@ public enum ErrorCode {
     ONBOARDING_STATUS_INVALID       (HttpStatus.UNPROCESSABLE_CONTENT, "Le candidat n'est pas dans un état compatible avec l'onboarding"),
     ONBOARDING_USER_NOT_CREATED     (HttpStatus.UNPROCESSABLE_CONTENT, "L'email Microsoft 365 doit être soumis avant de compléter l'onboarding"),
     ONBOARDING_PROFILE_EXISTS       (HttpStatus.CONFLICT,              "Un profil employé existe déjà pour ce candidat"),
+    /** The wizard is locked until IT has assigned the Microsoft 365 email (V163). */
+    ONBOARDING_IT_NOT_READY         (HttpStatus.CONFLICT,              "Onboarding bloqué : le provisioning IT n'est pas terminé (email professionnel non attribué)"),
+    ONBOARDING_IT_ALREADY_READY     (HttpStatus.CONFLICT,              "Le provisioning IT est déjà fait : aucune relance nécessaire"),
+    ONBOARDING_IT_REMINDER_TOO_SOON (HttpStatus.TOO_MANY_REQUESTS,     "L'IT a déjà été relancé il y a moins de 24 heures"),
     RECRUITMENT_DEMAND_NOT_FOUND    (HttpStatus.NOT_FOUND,                "Demande de recrutement introuvable"),
     RECRUITMENT_DEMAND_INVALID_TRANSITION (HttpStatus.UNPROCESSABLE_CONTENT, "Transition de statut invalide pour la demande de recrutement"),
     RECRUITMENT_DEMAND_ALREADY_REVIEWED   (HttpStatus.CONFLICT,           "Cette demande a déjà été traitée"),
