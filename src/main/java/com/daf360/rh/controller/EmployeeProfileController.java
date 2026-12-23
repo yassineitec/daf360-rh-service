@@ -194,6 +194,8 @@ public class EmployeeProfileController {
             @RequestParam(required = false) List<Long> pays,  // un ou plusieurs pays_id (drapeaux de la navbar) : pays=179,64
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String search,
+            // Matricule cabinet (employee_profiles.payroll_matricule), recherche partielle.
+            @RequestParam(required = false) String matricule,
             @RequestParam(required = false) String department,
             @RequestParam(required = false) String grade,
             @RequestParam(required = false) String contract,
@@ -212,6 +214,7 @@ public class EmployeeProfileController {
 
         ProfileFilterDto filter = new ProfileFilterDto();
         filter.setSearch(search);
+        filter.setMatricule(matricule);
         filter.setStatus(status);
         filter.setPaysIds(pays);
         filter.setDepartment(department);

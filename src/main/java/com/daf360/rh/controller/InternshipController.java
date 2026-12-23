@@ -58,6 +58,8 @@ public class InternshipController {
     private final InternQuestionnaireService questionnaires;
     private final InternMeetingPvService meetingPv;
     private final InternProfileService internProfiles;
+    /** Dossier + 1er stage (+ profil collaborateur si l'e-mail professionnel est saisi). */
+    private final InternCreationService creation;
     private final InternTeamsService teams;
     private final PdfDocumentService pdfDocumentService;
 
@@ -76,7 +78,7 @@ public class InternshipController {
     public InternDossierDto dossier(@PathVariable Long id) { return service.dossier(id); }
 
     @PostMapping("/interns") @ResponseStatus(HttpStatus.CREATED) @PreAuthorize(MANAGE)
-    public InternDossierDto create(@RequestBody CreateInternRequest req, Authentication auth) { return service.create(req, actorId(auth)); }
+    public InternDossierDto create(@RequestBody CreateInternRequest req, Authentication auth) { return creation.create(req, actorId(auth)); }
 
     @PutMapping("/interns/{id}") @PreAuthorize(MANAGE)
     public InternDossierDto updateIntern(@PathVariable Long id, @RequestBody InternIdentityRequest req, Authentication auth) {

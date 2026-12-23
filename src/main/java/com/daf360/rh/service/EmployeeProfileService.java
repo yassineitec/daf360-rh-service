@@ -678,6 +678,8 @@ public class EmployeeProfileService {
                             ? filter.getGrade().trim() : null;
         String contract   = (filter.getContract() != null && !filter.getContract().isBlank())
                             ? filter.getContract().trim() : null;
+        String matriculeLike = (filter.getMatricule() != null && !filter.getMatricule().isBlank())
+                            ? "%" + filter.getMatricule().trim() + "%" : null;
         java.time.LocalDate hireFrom = filter.getHireDateFrom();
         java.time.LocalDate hireTo   = filter.getHireDateTo();
 
@@ -694,6 +696,7 @@ public class EmployeeProfileService {
             (status     != null ? "AND ep.lifecycle_status = ? " : "") +
             (inServiceOnly ? "AND (ep.lifecycle_status IS NULL OR ep.lifecycle_status IN "
                              + "('ACTIVE','ON_LEAVE','ON_MISSION')) " : "") +
+            (matriculeLike != null ? "AND ep.payroll_matricule LIKE ? " : "") +
             (department != null ? "AND d.label_fr = ? " : "") +
             (grade      != null ? "AND g.label_fr = ? " : "") +
             (contract   != null ? "AND " + com.daf360.rh.lists.ContractTypeRefs.sqlCode("ep", "ctv") + " = ? " : "") +
@@ -708,6 +711,7 @@ public class EmployeeProfileService {
         if (paysId     != null) { args.add(paysId); }
         if (!paysIds.isEmpty()) { args.addAll(paysIds); }
         if (status     != null) { args.add(status); }
+        if (matriculeLike != null) { args.add(matriculeLike); }
         if (department != null) { args.add(department); }
         if (grade      != null) { args.add(grade); }
         if (contract   != null) { args.add(contract); }

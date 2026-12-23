@@ -18,6 +18,7 @@ public class ProfileFilterDto {
     private String    grade;         // grades.label_fr
     private String    contract;      // contract_type value
     private String    search;        // free-text — matches fullName / email via Users join
+    private String    matricule;     // employee_profiles.payroll_matricule — LIKE %x% (/employees)
     /**
      * Inclusives toutes les deux. Elles existaient déjà ici, et l'écran les envoyait déjà —
      * mais `ProfileFilter` côté Angular ne les déclarait pas, `list()` ne les transmettait
