@@ -104,6 +104,8 @@ public class SharePointAdminController {
         return ResponseEntity.ok(activityService.getActivity());
     }
     private final com.daf360.rh.service.sharepoint.SharePointDocumentSyncService documentSync;
+    private final com.daf360.rh.service.sharepoint.CandidateCvBackfillService cvBackfill;
+    private final com.daf360.rh.service.sharepoint.CandidateCvMirror cvMirror;
 
     // ── DTOs ──────────────────────────────────────────────────────────────────
 
@@ -201,6 +203,11 @@ public class SharePointAdminController {
                 if (DocKind.from(t.code()).isPresent()) continue;
                 kinds.add(new KindDto(t.code(), false, false, t.labelFr()));
             }
+            // A person's own root folder (V162 interns, V166 candidate CVs): configurable per
+            // country like a document type, so offered only once a country is chosen. The screen
+            // keeps them out of the employee table's kind picker (no employee is filed there).
+            kinds.add(new KindDto(SharePointLocationService.INTERN_DOCUMENT, false, false, "Dossiers stagiaires"));
+            kinds.add(new KindDto(SharePointLocationService.CANDIDATE_CV, false, false, "CV candidats"));
         }
         return ResponseEntity.ok(kinds);
     }
@@ -292,6 +299,43 @@ public class SharePointAdminController {
     @PreAuthorize(ADMIN)
     public ResponseEntity<Void> startDocumentSync() {
         return documentSync.startInBackground()
+                ? ResponseEntity.accepted().build()
+                : ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).build();
+    }
+
+    // ── Candidate CVs → SharePoint (V166) ─────────────────────────────────────
+
+    /** Last (or running) catch-up pass of candidate CVs not yet in SharePoint. */
+    public record CvBackfillDto(boolean running, Integer total, Integer processed, Integer copied,
+                                Integer already, Integer noFile, Integer noPath, Integer failed,
+                                OffsetDateTime startedAt, OffsetDateTime finishedAt, String fatalError,
+                                long pending) {}
+
+    @GetMapping("/candidate-cv-backfill")
+    @PreAuthorize(ADMIN)
+    public ResponseEntity<CvBackfillDto> candidateCvBackfillStatus() {
+        var r = cvBackfill.lastReport();
+        long pending;
+        try {
+            pending = cvMirror.pendingIds().size();
+        } catch (Exception e) {
+            pending = -1;   // V166 not applied: the column does not exist
+        }
+        return ResponseEntity.ok(r == null
+                ? new CvBackfillDto(cvBackfill.isRunning(), null, null, null, null, null, null, null, null, null, null, pending)
+                : new CvBackfillDto(cvBackfill.isRunning(), r.total, r.processed, r.copied, r.already, r.noFile,
+                        r.noPath, r.failed, r.startedAt, r.finishedAt, r.fatalError, pending));
+    }
+
+    /**
+     * Copies now every candidate CV that has no SharePoint copy — 202 at once, then poll GET;
+     * 409 when a pass is already running. All countries: copying exposes nothing, and each CV
+     * only goes where its own country's CANDIDATE_CV path says.
+     */
+    @PostMapping("/candidate-cv-backfill")
+    @PreAuthorize(ADMIN)
+    public ResponseEntity<Void> startCandidateCvBackfill() {
+        return cvBackfill.startInBackground()
                 ? ResponseEntity.accepted().build()
                 : ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT).build();
     }

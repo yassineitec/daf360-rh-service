@@ -92,11 +92,14 @@ public class OnboardingService {
      * onboarding died at commit with UnexpectedRollbackException.
      */
     private final OnboardingSideEffects                            sideEffects;
+    /** V166: the candidate's CV becomes a document of the new profile. */
+    private final CandidateCvHandover                              cvHandover;
 
     // ─── Valid statuses for the onboarding pending list ──────────────────────
     // Onboarding starts as soon as the offer is agreed, in parallel with IT (HiringHandoffService
     // → HR_IN_PROGRESS). IT_IN_PROGRESS / EMAIL_RECEIVED are files from the old sequential flow.
-    // Completion still needs the Microsoft 365 account IT creates (STEP 0b below).
+    // The file is listed at once, but locked (no draft, no upload, no completion) until IT has
+    // assigned the Microsoft 365 email — see requireItReady (2026-12-22, V163).
     private static final Set<CandidateStatus> PENDING_STATUSES =
             EnumSet.of(CandidateStatus.IT_IN_PROGRESS, CandidateStatus.EMAIL_RECEIVED,
                        CandidateStatus.HR_IN_PROGRESS);
@@ -245,6 +248,125 @@ public class OnboardingService {
     }
 
     // =========================================================================
+    // IT gate (V163)
+    // =========================================================================
+
+    /** Minimum gap between two « Relancer l'IT » on the same file. */
+    static final java.time.Duration IT_REMINDER_COOLDOWN = java.time.Duration.ofHours(24);
+
+    /**
+     * IT is done as far as onboarding is concerned once the Microsoft 365 email is assigned —
+     * submitEmail sets the email AND creates the portal user in one go. Equipment and the AD
+     * account (status COMPLETED) are not waited for: the profile needs the account, not the PC.
+     */
+    public static boolean isItReady(ItProvisioning prov) {
+        return prov != null
+                && prov.getMs365Email() != null && !prov.getMs365Email().isBlank()
+                && prov.getUserId() != null;
+    }
+
+    /**
+     * The wizard is locked while IT has not assigned the email: no draft, no upload, no
+     * completion. Onboarding used to run fully in parallel with IT (HiringHandoffService);
+     * since 2026-12-22 HR waits for the account before touching the file.
+     */
+    private void requireItReady(Long candidateId) {
+        ItProvisioning prov = itProvisioningRepo.findByCandidateId(candidateId).orElse(null);
+        if (!isItReady(prov)) {
+            throw new AppException(ErrorCode.ONBOARDING_IT_NOT_READY);
+        }
+    }
+
+    /** Last reminder on an IT file: when and by whom (both null = never). */
+    private record ReminderInfo(OffsetDateTime at, String byName) {
+        static final ReminderInfo NONE = new ReminderInfo(null, null);
+    }
+
+    /**
+     * Reads the V163 columns with JdbcTemplate, not through the entity: mapped on
+     * ItProvisioning they would break every IT page on a database where V163 is not applied
+     * yet. Here a missing column only hides the « relancé le … » line.
+     */
+    private ReminderInfo readLastReminder(Long provisioningId) {
+        if (provisioningId == null) return ReminderInfo.NONE;
+        try {
+            List<ReminderInfo> rows = jdbc.query(
+                    "SELECT ip.last_reminder_at, u.fullName FROM [dbo].[it_provisioning] ip " +
+                    "LEFT JOIN [dbo].[Users] u ON u.id = ip.last_reminder_by WHERE ip.id = ?",
+                    (rs, n) -> new ReminderInfo(rs.getObject("last_reminder_at", OffsetDateTime.class),
+                                                rs.getString("fullName")),
+                    provisioningId);
+            return rows.isEmpty() ? ReminderInfo.NONE : rows.get(0);
+        } catch (Exception ex) {
+            log.warn("[Onboarding] last IT reminder unavailable for provisioning {} (V163 applied?): {}",
+                    provisioningId, ex.getMessage());
+            return ReminderInfo.NONE;
+        }
+    }
+
+    /**
+     * « Relancer l'IT » — sends IT_PROVISIONING_REMINDER (in-app, to the IT_PROVISIONING
+     * holders by default; editable in Administration › Notifications) linked to the IT file.
+     *
+     * At most once per {@link #IT_REMINDER_COOLDOWN} per file, enforced by a conditional
+     * UPDATE so two clicks at the same moment cannot both pass.
+     */
+    public Map<String, Object> remindIt(Long candidateId, Long hrOfficerId) {
+        Candidate candidate = findInScope(candidateId);
+        if (!PENDING_STATUSES.contains(candidate.getStatus())) {
+            throw new AppException(ErrorCode.ONBOARDING_STATUS_INVALID);
+        }
+        ItProvisioning prov = itProvisioningRepo.findByCandidateId(candidateId)
+                .orElseThrow(() -> new AppException(ErrorCode.IT_PROVISIONING_NOT_FOUND));
+        if (isItReady(prov)) {
+            throw new AppException(ErrorCode.ONBOARDING_IT_ALREADY_READY);
+        }
+
+        int claimed = jdbc.update(
+                "UPDATE [dbo].[it_provisioning] SET last_reminder_at = SYSDATETIMEOFFSET(), last_reminder_by = ? " +
+                "WHERE id = ? AND (last_reminder_at IS NULL " +
+                "  OR last_reminder_at <= DATEADD(MINUTE, ?, SYSDATETIMEOFFSET()))",
+                // int, not long: DATEADD refuses a bigint increment.
+                hrOfficerId, prov.getId(), (int) -IT_REMINDER_COOLDOWN.toMinutes());
+        if (claimed == 0) {
+            throw new AppException(ErrorCode.ONBOARDING_IT_REMINDER_TOO_SOON);
+        }
+
+        ReminderInfo sent = readLastReminder(prov.getId());
+        String actorName = sent.byName() != null ? sent.byName() : "RH";
+        String startDate = candidate.getExpectedStartDate() != null
+                ? candidate.getExpectedStartDate().format(java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy"))
+                : "non définie";
+
+        RoutingContext reminder = RoutingContext.builder()
+                .eventCode("IT_PROVISIONING_REMINDER")
+                .paysId(candidate.getPaysId())
+                .entityType(com.daf360.rh.notification.NotificationEntityType.IT_PROVISIONING)
+                .entityId(prov.getId())
+                .actorUserId(hrOfficerId)
+                .templateVars(Map.of(
+                        "candidateName",     candidate.getFirstName() + " " + candidate.getLastName(),
+                        "firstName",         candidate.getFirstName(),
+                        "lastName",          candidate.getLastName(),
+                        "expectedStartDate", startDate,
+                        "actorName",         actorName))
+                .build();
+        afterCommit(() -> notificationRoutingService.resolveAndDispatch(reminder));
+
+        // Logged on the IT file: it shows in that file's « Activité » and, through
+        // it_provisioning.candidate_id, in the onboarding file's one.
+        auditService.log(hrOfficerId != null ? hrOfficerId.toString() : "SYSTEM",
+                "REMIND_IT_PROVISIONING", "IT_PROVISIONING", prov.getId(), null, null);
+
+        OffsetDateTime at = sent.at() != null ? sent.at() : OffsetDateTime.now();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("itReminderLastSentAt", at);
+        out.put("itReminderLastSentBy", sent.byName());
+        out.put("itReminderNextAllowedAt", at.plus(IT_REMINDER_COOLDOWN));
+        return out;
+    }
+
+    // =========================================================================
     // getOnboardingForm
     // =========================================================================
 
@@ -304,6 +426,7 @@ public class OnboardingService {
         if (!DRAFT_ALLOWED_STATUSES.contains(candidate.getStatus())) {
             throw new AppException(ErrorCode.ONBOARDING_STATUS_INVALID);
         }
+        requireItReady(candidateId);
 
         String json;
         try {
@@ -372,6 +495,9 @@ public class OnboardingService {
                 .orElseThrow(() -> new AppException(ErrorCode.IT_PROVISIONING_NOT_FOUND));
         if (prov.getUserId() == null) {
             throw new AppException(ErrorCode.ONBOARDING_USER_NOT_CREATED);
+        }
+        if (!isItReady(prov)) {
+            throw new AppException(ErrorCode.ONBOARDING_IT_NOT_READY);
         }
 
         // STEP 0c — Guard: block only if onboarding already fully completed; allow re-run for incomplete attempts
@@ -552,6 +678,7 @@ public class OnboardingService {
         afterCommit(() -> {
             createLifecycleContract(onboarded, candidate, dto, hrOfficerId);
             linkContractDocument(onboarded, dto, hrOfficerId);
+            cvHandover.linkToProfile(onboarded.getId(), candidateId, hrOfficerId);   // V166
             sideEffects.seedItAssets(prov.getId(), candidateId, hrOfficerId);
         });
 
@@ -610,6 +737,7 @@ public class OnboardingService {
                 .itProvisioningStatus(prov != null ? prov.getStatus() : null)
                 .ms365EmailCreatedAt(prov != null ? prov.getMs365EmailCreatedAt() : null)
                 .itProvisioningId(prov != null ? prov.getId() : null)
+                .itBlocked(!isItReady(prov))
                 .gender(c.getGender())
                 .build();
     }
@@ -728,6 +856,11 @@ public class OnboardingService {
         boolean hasProfile = existingProfile != null;
 
         String matricule = hasProfile ? String.format("EMP-%05d", existingProfile.getId()) : null;
+
+        boolean itBlocked = !isItReady(prov);
+        ReminderInfo reminder = itBlocked && prov != null ? readLastReminder(prov.getId()) : ReminderInfo.NONE;
+        OffsetDateTime nextReminder = reminder.at() != null ? reminder.at().plus(IT_REMINDER_COOLDOWN) : null;
+        if (nextReminder != null && nextReminder.isBefore(OffsetDateTime.now())) nextReminder = null;
 
         String itDeviceName = prov != null
                 ? prov.getAssets().stream()
@@ -868,6 +1001,12 @@ public class OnboardingService {
                 .requestValidatedAt(c.getAcceptedAt())
                 .itAccountCreatedAt(prov != null ? prov.getMs365EmailCreatedAt() : null)
                 .equipmentAssignedAt(prov != null ? prov.getCompletedAt() : null)
+                // IT gate (V163)
+                .itBlocked(itBlocked)
+                .itProvisioningId(prov != null ? prov.getId() : null)
+                .itReminderLastSentAt(reminder.at())
+                .itReminderLastSentBy(reminder.byName())
+                .itReminderNextAllowedAt(nextReminder)
                 // Meta
                 .candidateStatus(c.getStatus())
                 .hasDraft(hasDraft)
@@ -893,6 +1032,7 @@ public class OnboardingService {
             throw new AppException(ErrorCode.CANDIDATE_STATUS_INVALID,
                     "Le contrat ne peut être joint qu'à un candidat en cours d'onboarding.");
         }
+        requireItReady(candidateId);
         return documentService.stageCandidateDocument(candidateId, file);
     }
 

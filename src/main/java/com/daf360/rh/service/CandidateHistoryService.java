@@ -98,6 +98,7 @@ public class CandidateHistoryService {
             Map.entry("UPDATE_IT_PROVISIONING",      "Provisioning IT mis à jour"),
             Map.entry("SUBMIT_MS365_EMAIL",          "Compte Microsoft 365 créé"),
             Map.entry("COMPLETE_IT_PROVISIONING",    "Provisioning IT terminé"),
+            Map.entry("REMIND_IT_PROVISIONING",      "IT relancé par le RH"),
             Map.entry("COMPLETE_ONBOARDING_PROFILE", "Dossier RH complété"),
             Map.entry("SAVE_ONBOARDING_DRAFT",       "Dossier RH enregistré (brouillon)"),
             Map.entry("INTERVIEW_PLANNED",           "Entretien planifié"),

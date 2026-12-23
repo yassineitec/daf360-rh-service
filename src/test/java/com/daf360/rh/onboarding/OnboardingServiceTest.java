@@ -63,6 +63,7 @@ class OnboardingServiceTest {
     @Mock com.daf360.rh.repository.BankRepository         bankRepo;
     @Mock com.daf360.rh.service.EmployeeDocumentService   documentService;
     @Mock com.daf360.rh.service.OnboardingSideEffects     sideEffects;
+    @Mock com.daf360.rh.service.CandidateCvHandover       cvHandover;   // V166
 
     @InjectMocks OnboardingService service;
 
@@ -269,6 +270,7 @@ class OnboardingServiceTest {
         Candidate candidate = candidateInEmailReceived();
 
         when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidate));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithUser()));
         when(jdbc.queryForObject(
                 contains("COUNT(*)"), eq(Integer.class), eq(CANDIDATE_ID)))
                 .thenReturn(0);
@@ -288,6 +290,7 @@ class OnboardingServiceTest {
         Candidate candidate = candidateInHrInProgress();
 
         when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidate));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithUser()));
         when(jdbc.queryForObject(
                 contains("COUNT(*)"), eq(Integer.class), eq(CANDIDATE_ID)))
                 .thenReturn(0);
@@ -296,6 +299,87 @@ class OnboardingServiceTest {
 
         assertThatNoException().isThrownBy(() ->
                 service.saveDraft(CANDIDATE_ID, new SaveDraftRequest(), HR_ID));
+    }
+
+    // ── IT gate (V163) ────────────────────────────────────────────────────────
+
+    private ItProvisioning provisioningWithoutEmail() {
+        ItProvisioning prov = provisioningWithUser();
+        prov.setUserId(null);
+        prov.setMs365Email(null);
+        prov.setStatus(ItProvisioningStatus.IN_PROGRESS);
+        return prov;
+    }
+
+    @Test
+    void saveDraft_itEmailNotAssigned_blocked() {
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInHrInProgress()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithoutEmail()));
+
+        assertThatThrownBy(() -> service.saveDraft(CANDIDATE_ID, new SaveDraftRequest(), HR_ID))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.ONBOARDING_IT_NOT_READY));
+
+        verify(jdbc, never()).update(contains("onboarding_drafts"), any(), any(), any());
+        verify(candidateRepo, never()).save(any());
+    }
+
+    @Test
+    void saveDraft_noItFileAtAll_blocked() {
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInHrInProgress()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.saveDraft(CANDIDATE_ID, new SaveDraftRequest(), HR_ID))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.ONBOARDING_IT_NOT_READY));
+    }
+
+    @Test
+    void remindIt_itPending_dispatchesReminderAndLogs() {
+        ItProvisioning prov = provisioningWithoutEmail();
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInHrInProgress()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(prov));
+        when(jdbc.update(contains("last_reminder_at"), eq(HR_ID), eq(PROV_ID), anyInt())).thenReturn(1);
+
+        var result = service.remindIt(CANDIDATE_ID, HR_ID);
+
+        assertThat(result).containsKeys("itReminderLastSentAt", "itReminderNextAllowedAt");
+        verify(notificationRoutingService).resolveAndDispatch(argThat(ctx ->
+                "IT_PROVISIONING_REMINDER".equals(ctx.getEventCode())
+                        && PROV_ID.equals(ctx.getEntityId())
+                        && HR_ID.equals(ctx.getActorUserId())));
+        verify(auditService).log(eq(HR_ID.toString()), eq("REMIND_IT_PROVISIONING"),
+                eq("IT_PROVISIONING"), eq(PROV_ID), isNull(), isNull());
+    }
+
+    @Test
+    void remindIt_withinCooldown_tooSoon_noNotification() {
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInHrInProgress()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithoutEmail()));
+        when(jdbc.update(contains("last_reminder_at"), eq(HR_ID), eq(PROV_ID), anyInt())).thenReturn(0);
+
+        assertThatThrownBy(() -> service.remindIt(CANDIDATE_ID, HR_ID))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.ONBOARDING_IT_REMINDER_TOO_SOON));
+
+        verify(notificationRoutingService, never()).resolveAndDispatch(any());
+        verify(auditService, never()).log(any(), eq("REMIND_IT_PROVISIONING"), any(), any(), any(), any());
+    }
+
+    @Test
+    void remindIt_emailAlreadyAssigned_refused() {
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInHrInProgress()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithUser()));
+
+        assertThatThrownBy(() -> service.remindIt(CANDIDATE_ID, HR_ID))
+                .isInstanceOf(AppException.class)
+                .satisfies(ex -> assertThat(((AppException) ex).getErrorCode())
+                        .isEqualTo(ErrorCode.ONBOARDING_IT_ALREADY_READY));
+
+        verify(notificationRoutingService, never()).resolveAndDispatch(any());
     }
 
     // ── Test 7: completeEmployeeProfile_mailFailure_doesNotFailRequest ────────

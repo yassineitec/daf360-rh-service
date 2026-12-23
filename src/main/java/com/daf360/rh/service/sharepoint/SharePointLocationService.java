@@ -36,6 +36,16 @@ public class SharePointLocationService {
     /** Racine du dossier d'un stagiaire (V162) — ni DocKind ni type de document collaborateur, accepté tel quel. */
     public static final String INTERN_DOCUMENT = "INTERN_DOCUMENT";
 
+    /** Racine du dossier « Prénom NOM » d'un candidat, pour son CV (V166) — même statut que INTERN_DOCUMENT. */
+    public static final String CANDIDATE_CV = "CANDIDATE_CV";
+
+    /**
+     * Kinds that are neither a {@link DocKind} nor an employee document type: a person's root
+     * folder outside the employee tree. Accepted by the admin form and offered by its kind list;
+     * never a column of the employee table (no employee is filed under them).
+     */
+    public static final java.util.Set<String> PERSON_FOLDER_KINDS = java.util.Set.of(INTERN_DOCUMENT, CANDIDATE_CV);
+
     /** Config changes come from an admin form, not from traffic, so a short TTL is plenty —
      *  its real job is to keep a 130-employee batch resolve from issuing 130 identical
      *  queries, not to hide a slow table. */

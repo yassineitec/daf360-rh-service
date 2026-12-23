@@ -94,6 +94,16 @@ public class OnboardingController {
         return onboardingService.stageContractDocument(candidateId, file);
     }
 
+    /**
+     * « Relancer l'IT » on a file locked by the IT gate: in-app reminder to the IT team,
+     * at most once per 24 h per file (429 otherwise).
+     */
+    @PostMapping("/{candidateId}/it-reminder")
+    @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")
+    public Map<String, Object> remindIt(@PathVariable Long candidateId, Authentication auth) {
+        return onboardingService.remindIt(candidateId, actorId(auth));
+    }
+
     @PostMapping("/{candidateId}/complete")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasPermission(null, 'HR_ONBOARDING')")

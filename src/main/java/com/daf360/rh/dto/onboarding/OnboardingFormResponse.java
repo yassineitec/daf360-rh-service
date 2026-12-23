@@ -107,6 +107,20 @@ public class OnboardingFormResponse {
     private OffsetDateTime  itAccountCreatedAt;
     private OffsetDateTime  equipmentAssignedAt;
 
+    // ── IT gate (V163) ───────────────────────────────────────────────────────
+    /**
+     * True while IT has not assigned the Microsoft 365 email (no email or no portal user):
+     * the whole wizard is locked — no draft save, no upload, no completion — and the page
+     * shows the alert with « Relancer l'IT ».
+     */
+    private boolean         itBlocked;
+    private Long            itProvisioningId;
+    /** Last « Relancer l'IT » on this file, and who sent it (null = never). */
+    private OffsetDateTime  itReminderLastSentAt;
+    private String          itReminderLastSentBy;
+    /** When the next reminder is allowed (last + 24 h); null = now. */
+    private OffsetDateTime  itReminderNextAllowedAt;
+
     // Meta
     private CandidateStatus candidateStatus;
     private boolean hasDraft;
