@@ -47,12 +47,13 @@ public class AutorisationMapper {
         Map<Long, Face> faces = facesFor(ids);
 
         return rows.stream().map(a -> {
-            Face face = faces.getOrDefault(a.getCollaborateurId(), new Face(null, null));
+            Face face = faces.getOrDefault(a.getCollaborateurId(), new Face(null, null, null));
             return AutorisationDto.builder()
                     .id(a.getId())
                     .collaborateurId(a.getCollaborateurId())
                     .collaborateurNom(names.get(a.getCollaborateurId()))
                     .collaborateurAvatarUrl(face.photoUrl())
+                    .collaborateurMatricule(face.matricule())
                     .responsableId(a.getResponsableId())
                     .responsableNom(names.get(a.getResponsableId()))
                     .paysId(a.getPaysId())
@@ -95,8 +96,8 @@ public class AutorisationMapper {
         };
     }
 
-    /** Photo per user, for the avatars. */
-    private record Face(Long profileId, String photoUrl) {}
+    /** Photo per user, for the avatars, and the payroll matricule for the export. */
+    private record Face(Long profileId, String photoUrl, String matricule) {}
 
     private Map<Long, String> namesFor(Set<Long> ids) {
         if (ids.isEmpty()) return Map.of();
@@ -116,8 +117,9 @@ public class AutorisationMapper {
         // LEFT-side lookup by user_id: not every user has an employee profile, and a request
         // filed for someone whose HR file was never created still has to render — as initials.
         jdbcTemplate.query(
-                "SELECT user_id, id, photo_url FROM employee_profiles WHERE user_id IN (" + inList + ")",
-                rs -> { out.put(rs.getLong("user_id"), new Face(rs.getLong("id"), rs.getString("photo_url"))); });
+                "SELECT user_id, id, photo_url, payroll_matricule FROM employee_profiles WHERE user_id IN (" + inList + ")",
+                rs -> { out.put(rs.getLong("user_id"), new Face(rs.getLong("id"), rs.getString("photo_url"),
+                        rs.getString("payroll_matricule"))); });
         return out;
     }
 }

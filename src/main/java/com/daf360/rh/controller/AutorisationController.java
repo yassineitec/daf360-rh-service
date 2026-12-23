@@ -206,12 +206,12 @@ public class AutorisationController {
                 PageRequest.of(0, XlsxExport.MAX_ROWS, sortOf(sort, dir))).getContent(), lang);
         boolean fr = !"en".equalsIgnoreCase(lang);
         return XlsxExport.response("autorisations.xlsx", fr ? "Autorisations" : "Short absences",
-                fr ? List.of("Collaborateur", "Date", "Début", "Fin", "Durée (min)", "État", "Responsable",
+                fr ? List.of("Matricule", "Collaborateur", "Date", "Début", "Fin", "Durée (min)", "État", "Responsable",
                              "Décidé le", "Décidé par", "Motif", "Motif de refus", "Motif d'annulation", "Saisi par")
-                   : List.of("Employee", "Date", "Start", "End", "Duration (min)", "State", "Manager",
+                   : List.of("Employee ID", "Employee", "Date", "Start", "End", "Duration (min)", "State", "Manager",
                              "Decided on", "Decided by", "Reason", "Rejection reason", "Cancellation reason", "Filed by"),
                 rows.stream().map(d -> java.util.Arrays.<Object>asList(
-                        d.getCollaborateurNom(), d.getDateAutorisation(), d.getStartTime(), d.getEndTime(),
+                        d.getCollaborateurMatricule(), d.getCollaborateurNom(), d.getDateAutorisation(), d.getStartTime(), d.getEndTime(),
                         d.getDureeMinutes(), XlsxExport.stateLabel(d.getEtatDemande(), lang), d.getResponsableNom(),
                         d.getDateValidation(), d.getDecidedByNom(), d.getReason(), d.getMotifRefus(),
                         d.getMotifAnnulation(), d.getCreatedByNom())).toList());

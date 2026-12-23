@@ -37,13 +37,14 @@ public class TeletravailMapper {
             if (t.getCreatedBy() != null)       ids.add(t.getCreatedBy());
         }
         Map<Long, String> names = namesFor(ids);
-        Map<Long, String> photos = photosFor(ids);
+        Map<Long, Face> faces = facesFor(ids);
 
         return rows.stream().map(t -> TeletravailDto.builder()
                 .id(t.getId())
                 .collaborateurId(t.getCollaborateurId())
                 .collaborateurNom(names.get(t.getCollaborateurId()))
-                .collaborateurAvatarUrl(photos.get(t.getCollaborateurId()))
+                .collaborateurAvatarUrl(faceOf(faces, t.getCollaborateurId()).photoUrl())
+                .collaborateurMatricule(faceOf(faces, t.getCollaborateurId()).matricule())
                 .responsableId(t.getResponsableId())
                 .responsableNom(names.get(t.getResponsableId()))
                 .paysId(t.getPaysId())
@@ -87,11 +88,22 @@ public class TeletravailMapper {
         return out;
     }
 
-    private Map<Long, String> photosFor(Set<Long> ids) {
+    /** Photo + payroll matricule per user; both null for a user with no employee profile. */
+    private record Face(String photoUrl, String matricule) {}
+
+    private static final Face NO_FACE = new Face(null, null);
+
+    private static Face faceOf(Map<Long, Face> faces, Long userId) {
+        return userId == null ? NO_FACE : faces.getOrDefault(userId, NO_FACE);
+    }
+
+    private Map<Long, Face> facesFor(Set<Long> ids) {
         if (ids.isEmpty()) return Map.of();
-        Map<Long, String> out = new HashMap<>(ids.size());
-        jdbcTemplate.query("SELECT user_id, photo_url FROM employee_profiles WHERE user_id IN (" + inList(ids) + ")",
-                rs -> { out.put(rs.getLong("user_id"), rs.getString("photo_url")); });
+        Map<Long, Face> out = new HashMap<>(ids.size());
+        jdbcTemplate.query("SELECT user_id, photo_url, payroll_matricule FROM employee_profiles WHERE user_id IN ("
+                        + inList(ids) + ")",
+                rs -> { out.put(rs.getLong("user_id"),
+                        new Face(rs.getString("photo_url"), rs.getString("payroll_matricule"))); });
         return out;
     }
 

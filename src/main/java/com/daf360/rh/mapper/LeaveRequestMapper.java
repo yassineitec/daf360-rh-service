@@ -43,7 +43,7 @@ public class LeaveRequestMapper {
      * What it takes to draw one employee's avatar. Null fields are normal — a user with no
      * employee profile has no photo and no recorded gender, and the UI falls back to initials.
      */
-    private record Face(Long profileId, String photoUrl, String gender) {}
+    private record Face(Long profileId, String photoUrl, String gender, String matricule) {}
 
     /** One row, resolving its names on their own. Use {@link #toDtos} for a page. */
     public LeaveRequestDto toDto(LeaveRequest e, String lang) {
@@ -62,7 +62,7 @@ public class LeaveRequestMapper {
 
     private LeaveRequestDto toDto(LeaveRequest e, String lang, Map<Long, String> names,
                                  Map<Long, Face> faces, Map<String, String> typeLabels) {
-        Face face = faces.getOrDefault(e.getCollaborateurId(), new Face(null, null, null));
+        Face face = faces.getOrDefault(e.getCollaborateurId(), new Face(null, null, null, null));
         return new LeaveRequestDto(
                 e.getId(),
                 e.getCollaborateurId(),
@@ -70,6 +70,7 @@ public class LeaveRequestMapper {
                 face.profileId(),
                 face.photoUrl(),
                 face.gender(),
+                face.matricule(),
                 e.getResponsableId(),
                 names.get(e.getResponsableId()),
                 e.getResponsableAdjointId(),
@@ -154,7 +155,7 @@ public class LeaveRequestMapper {
                                                    String lang, Map<Long, String> names,
                                                    Map<Long, Face> faces,
                                                    Map<String, String> typeLabels) {
-        Face face = faces.getOrDefault(r.getCollaborateurId(), new Face(null, null, null));
+        Face face = faces.getOrDefault(r.getCollaborateurId(), new Face(null, null, null, null));
 
         // What the change costs or gives back. Null when either side is unknown rather than
         // zero: "no change" and "cannot say" are different answers, and an approver reading a
@@ -246,11 +247,12 @@ public class LeaveRequestMapper {
         String inList = ids.stream().map(String::valueOf).reduce((a, b) -> a + "," + b).orElse("0");
         Map<Long, Face> out = new HashMap<>(ids.size());
         jdbcTemplate.query(
-                "SELECT user_id, id, photo_url, gender FROM employee_profiles WHERE user_id IN ("
+                "SELECT user_id, id, photo_url, gender, payroll_matricule FROM employee_profiles WHERE user_id IN ("
                         + inList + ")",
                 rs -> {
                     out.put(rs.getLong("user_id"),
-                            new Face(rs.getLong("id"), rs.getString("photo_url"), rs.getString("gender")));
+                            new Face(rs.getLong("id"), rs.getString("photo_url"), rs.getString("gender"),
+                                    rs.getString("payroll_matricule")));
                 });
         return out;
     }

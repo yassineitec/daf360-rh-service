@@ -17,6 +17,8 @@ public class AutorisationDto {
     private Long collaborateurId;
     private String collaborateurNom;
     private String collaborateurAvatarUrl;
+    /** employee_profiles.payroll_matricule — the « Matricule » of /rh/profiles; null without a profile. */
+    private String collaborateurMatricule;
     private Long responsableId;
     private String responsableNom;
     private Long paysId;

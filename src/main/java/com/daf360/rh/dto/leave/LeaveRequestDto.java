@@ -25,6 +25,8 @@ public record LeaveRequestDto(
         Long collaborateurProfileId,
         String collaborateurPhotoUrl,
         String collaborateurGender,
+        /** employee_profiles.payroll_matricule — the « Matricule » of /rh/profiles; null without a profile. */
+        String collaborateurMatricule,
         Long responsableId,
         String responsableName,
         /**

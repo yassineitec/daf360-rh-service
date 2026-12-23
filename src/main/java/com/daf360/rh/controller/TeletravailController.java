@@ -198,12 +198,12 @@ public class TeletravailController {
                 PageRequest.of(0, XlsxExport.MAX_ROWS, sortOf(sort, dir))).getContent(), lang);
         boolean fr = !"en".equalsIgnoreCase(lang);
         return XlsxExport.response("teletravail.xlsx", fr ? "Télétravail" : "Remote work",
-                fr ? List.of("Collaborateur", "Date", "Durée", "Jours", "État", "Responsable",
+                fr ? List.of("Matricule", "Collaborateur", "Date", "Durée", "Jours", "État", "Responsable",
                              "Décidé le", "Décidé par", "Motif", "Motif de refus", "Motif d'annulation", "Saisi par")
-                   : List.of("Employee", "Date", "Duration", "Days", "State", "Manager",
+                   : List.of("Employee ID", "Employee", "Date", "Duration", "Days", "State", "Manager",
                              "Decided on", "Decided by", "Reason", "Rejection reason", "Cancellation reason", "Filed by"),
                 rows.stream().map(d -> java.util.Arrays.<Object>asList(
-                        d.getCollaborateurNom(), d.getDateTeletravail(), d.getCategoryLabel(), d.getJours(),
+                        d.getCollaborateurMatricule(), d.getCollaborateurNom(), d.getDateTeletravail(), d.getCategoryLabel(), d.getJours(),
                         XlsxExport.stateLabel(d.getEtatDemande(), lang), d.getResponsableNom(),
                         d.getDateValidation(), d.getDecidedByNom(), d.getReason(), d.getMotifRefus(),
                         d.getMotifAnnulation(), d.getCreatedByNom())).toList());

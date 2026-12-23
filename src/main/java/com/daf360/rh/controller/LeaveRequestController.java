@@ -352,12 +352,12 @@ public class LeaveRequestController {
                 search, PageRequest.of(0, XlsxExport.MAX_ROWS, sortOf(sort, dir, "dateDebut"))).getContent(), lang);
         boolean fr = !"en".equalsIgnoreCase(lang);
         return XlsxExport.response("conges.xlsx", fr ? "Congés" : "Leave",
-                fr ? List.of("Collaborateur", "Type", "Catégorie", "Début", "Fin", "Jours", "État",
+                fr ? List.of("Matricule", "Collaborateur", "Type", "Catégorie", "Début", "Fin", "Jours", "État",
                              "Responsable", "Décidé le", "Décidé par", "Motif de refus", "Motif d'annulation", "Saisi par")
-                   : List.of("Employee", "Type", "Category", "Start", "End", "Days", "State",
+                   : List.of("Employee ID", "Employee", "Type", "Category", "Start", "End", "Days", "State",
                              "Manager", "Decided on", "Decided by", "Rejection reason", "Cancellation reason", "Filed by"),
                 rows.stream().map(d -> java.util.Arrays.<Object>asList(
-                        d.collaborateurName(), d.typeLabel(), d.categoryLabel(), d.dateDebut(), d.dateFin(),
+                        d.collaborateurMatricule(), d.collaborateurName(), d.typeLabel(), d.categoryLabel(), d.dateDebut(), d.dateFin(),
                         d.totalJours(), XlsxExport.stateLabel(d.etatDemande(), lang), d.responsableName(),
                         d.dateValidation(), d.decidedByName(), d.motifRefus(), d.motifAnnulation(),
                         d.createdByName())).toList());
