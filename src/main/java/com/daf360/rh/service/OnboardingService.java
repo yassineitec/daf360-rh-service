@@ -92,6 +92,8 @@ public class OnboardingService {
      * onboarding died at commit with UnexpectedRollbackException.
      */
     private final OnboardingSideEffects                            sideEffects;
+    /** V166: the candidate's CV becomes a document of the new profile. */
+    private final CandidateCvHandover                              cvHandover;
 
     // ─── Valid statuses for the onboarding pending list ──────────────────────
     // Onboarding starts as soon as the offer is agreed, in parallel with IT (HiringHandoffService
@@ -676,6 +678,7 @@ public class OnboardingService {
         afterCommit(() -> {
             createLifecycleContract(onboarded, candidate, dto, hrOfficerId);
             linkContractDocument(onboarded, dto, hrOfficerId);
+            cvHandover.linkToProfile(onboarded.getId(), candidateId, hrOfficerId);   // V166
             sideEffects.seedItAssets(prov.getId(), candidateId, hrOfficerId);
         });
 

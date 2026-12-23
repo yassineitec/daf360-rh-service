@@ -122,6 +122,14 @@ public class Candidate {
     @Column(name = "cv_uploaded_at", columnDefinition = "datetimeoffset(6)")
     private OffsetDateTime cvUploadedAt;
 
+    /**
+     * SharePoint copy of the current CV (V166), written by CandidateCvMirror after the upload
+     * commits; null = no copy yet. Reset on every new upload — the previous copy stays in
+     * SharePoint, only this pointer moves.
+     */
+    @Column(name = "cv_sharepoint_path", length = 1000, columnDefinition = "nvarchar(1000)")
+    private String cvSharepointPath;
+
     @Column(name = "recruitment_demand_id")
     private Long recruitmentDemandId;
 

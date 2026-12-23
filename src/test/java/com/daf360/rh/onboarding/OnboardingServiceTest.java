@@ -63,6 +63,7 @@ class OnboardingServiceTest {
     @Mock com.daf360.rh.repository.BankRepository         bankRepo;
     @Mock com.daf360.rh.service.EmployeeDocumentService   documentService;
     @Mock com.daf360.rh.service.OnboardingSideEffects     sideEffects;
+    @Mock com.daf360.rh.service.CandidateCvHandover       cvHandover;   // V166
 
     @InjectMocks OnboardingService service;
 

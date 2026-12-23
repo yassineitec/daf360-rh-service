@@ -42,6 +42,8 @@ class CandidateServiceTest {
     @Mock NotificationRoutingService notificationRoutingService;
     @Mock CandidateInterviewRepository interviewRepo;
     @Mock com.daf360.rh.service.DemandFillService demandFillService;
+    @Mock com.daf360.rh.service.sharepoint.CandidateCvMirror cvMirror;   // V166
+    @Mock com.daf360.rh.service.CandidateCvHandover cvHandover;           // V166
 
     @InjectMocks CandidateService service;
 

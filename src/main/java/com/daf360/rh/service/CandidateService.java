@@ -100,6 +100,10 @@ public class CandidateService {
     private final InterviewAccess                 interviewAccess;
     /** V137: posts filled per demand — guards and recounts on attach / move / hire. */
     private final DemandFillService               demandFillService;
+    /** V166: SharePoint copy of the CV (« 06_Talents Acquisation »). */
+    private final com.daf360.rh.service.sharepoint.CandidateCvMirror cvMirror;
+    /** V166: the CV becomes a document of the profile at hire. */
+    private final CandidateCvHandover             cvHandover;
 
     // ── Public API ────────────────────────────────────────────────────────────
 
@@ -184,8 +188,11 @@ public class CandidateService {
             target.setCvPath(to.toString());
             target.setCvOriginalName(source.getCvOriginalName());
             target.setCvUploadedAt(OffsetDateTime.now());
+            target.setCvSharepointPath(null);
             target.setUpdatedAt(OffsetDateTime.now());
-            return candidateRepo.save(target);
+            Candidate saved = candidateRepo.save(target);
+            cvMirror.mirrorAfterCommit(saved.getId());   // V166 — the new candidature's own copy
+            return saved;
         } catch (IOException ex) {
             // The candidature exists; RH can still upload the CV by hand.
             log.warn("CV copy from candidate {} to {} failed: {}", sourceId, target.getId(), ex.getMessage());
@@ -398,6 +405,12 @@ public class CandidateService {
         } catch (Exception ex) {
             log.warn("IT asset ledger seeding failed for candidateId={}: {}", id, ex.getMessage());
         }
+
+        // V166 — the CV becomes a « CV » document of the profile (and goes to the employee's
+        // SharePoint folder with it). After the commit: the handover reads the profile row in
+        // its own transaction, and its failure must not touch the hire.
+        final Long hiredProfileId = profile.getId();
+        afterCommit(() -> cvHandover.linkToProfile(hiredProfileId, id, actorUserId));
 
         auditService.log(actorUserId.toString(), "HIRE_CANDIDATE", "CANDIDATE", id,
                 "status=" + candidate.getStatus(), "status=HIRED; contractType=" + contractTypeCode);
@@ -810,11 +823,17 @@ public class CandidateService {
             candidate.setCvPath(target.toString());
             candidate.setCvOriginalName(file.getOriginalFilename());
             candidate.setCvUploadedAt(OffsetDateTime.now());
+            // The previous CV's SharePoint copy stays where it is (decision 2026-12-22); only the
+            // pointer moves, to the copy of this one once it exists.
+            candidate.setCvSharepointPath(null);
             candidate.setUpdatedAt(OffsetDateTime.now());
             candidate = candidateRepo.save(candidate);
 
             auditService.log(actorUserId.toString(), "UPLOAD_CV", "CANDIDATE", candidate.getId(),
                     null, "cv=" + file.getOriginalFilename());
+
+            // V166 — copy to SharePoint after the commit, in the background; never blocks the upload.
+            cvMirror.mirrorAfterCommit(candidate.getId());
         } catch (IOException ex) {
             log.error("CV upload failed for candidateId={}: {}", id, ex.getMessage());
             throw new AppException(ErrorCode.INTERNAL_ERROR, "Échec du téléversement du CV");
@@ -829,15 +848,42 @@ public class CandidateService {
         if (candidate.getCvPath() == null) {
             throw new AppException(ErrorCode.NOT_FOUND, "Aucun CV n'a été téléversé pour ce candidat");
         }
+        Path file = Paths.get(candidate.getCvPath());
         try {
-            Path file = Paths.get(candidate.getCvPath());
             Resource resource = new UrlResource(file.toUri());
-            if (!resource.exists() || !resource.isReadable()) {
-                throw new AppException(ErrorCode.NOT_FOUND, "Fichier CV introuvable sur le serveur");
-            }
-            return resource;
+            if (resource.exists() && resource.isReadable()) return resource;
         } catch (Exception ex) {
-            throw new AppException(ErrorCode.NOT_FOUND, "Fichier CV introuvable");
+            log.debug("CV du candidat {} illisible sur le disque : {}", id, ex.getMessage());
+        }
+
+        // Local file gone (container recreated, disk cleared): the SharePoint copy (V166), put
+        // back on the disk so the next download is local again.
+        byte[] bytes = cvMirror.fetch(candidate.getCvSharepointPath()).orElseThrow(() ->
+                new AppException(ErrorCode.NOT_FOUND, "Fichier CV introuvable"));
+        try {
+            Files.createDirectories(file.getParent());
+            Files.write(file, bytes);
+            log.info("CV du candidat {} restauré depuis SharePoint vers {}", id, file);
+            return new UrlResource(file.toUri());
+        } catch (Exception ex) {
+            log.warn("CV du candidat {} non remis en cache ({}) : {}", id, file, ex.getMessage());
+            // Same name the controller would have read off the disk file: « {uuid}_{original} ».
+            String name = file.getFileName().toString();
+            return new org.springframework.core.io.ByteArrayResource(bytes) {
+                @Override public String getFilename() { return name; }
+            };
+        }
+    }
+
+    /** Runs after the commit when a transaction is active, at once otherwise. */
+    private static void afterCommit(Runnable action) {
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { action.run(); }
+                    });
+        } else {
+            action.run();
         }
     }
 
