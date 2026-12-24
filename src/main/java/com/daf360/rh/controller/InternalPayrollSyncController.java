@@ -138,7 +138,8 @@ public class InternalPayrollSyncController {
                 p.getDiscipline() != null ? p.getDiscipline().getCode() : null,
                 p.getSalaireNetRh(),
                 isMarried(p.getMaritalStatus()),
-                p.getNumberOfChildren() != null ? Math.max(p.getNumberOfChildren(), 0) : 0);
+                p.getNumberOfChildren() != null ? Math.max(p.getNumberOfChildren(), 0) : 0,
+                p.getHireDate());
     }
 
     /**
@@ -177,6 +178,8 @@ public class InternalPayrollSyncController {
             BigDecimal salaireNetRh,
             /** Family situation for payroll's IRPP family deduction — RH is the source of truth. */
             Boolean married,
-            Integer childrenCount
+            Integer childrenCount,
+            /** Hire date: payroll taxes a hire of the current year on the months paid only (13 − hire month). */
+            java.time.LocalDate hireDate
     ) {}
 }
