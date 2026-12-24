@@ -53,11 +53,25 @@ public class EmployeeRequest {
     @Column(name = "resolution_date", columnDefinition = "datetimeoffset")
     private OffsetDateTime resolutionDate;
 
+    /** The employee's own message. (A request refused before V167 carries the refusal reason
+     *  here instead — see EmployeeRequestService.employeeMessage.) */
     @Column(name = "closure_comment", length = 500, columnDefinition = "nvarchar(500)")
     private String closureComment;
 
     @Column(name = "attachment_url", length = 500)
     private String attachmentUrl;
+
+    /** When an HR officer took the request in charge (V167). */
+    @Column(name = "taken_in_charge_at", columnDefinition = "datetimeoffset")
+    private OffsetDateTime takenInChargeAt;
+
+    /** JSON list of {@link com.daf360.rh.requests.FieldChange}: old, requested and applied values (V167). */
+    @Column(name = "field_changes", columnDefinition = "nvarchar(max)")
+    private String fieldChanges;
+
+    /** Refusal reason or acceptance answer (V167). */
+    @Column(name = "decision_comment", length = 500, columnDefinition = "nvarchar(500)")
+    private String decisionComment;
 
     @Column(name = "created_at", nullable = false, updatable = false,
             columnDefinition = "datetimeoffset")

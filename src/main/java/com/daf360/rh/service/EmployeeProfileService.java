@@ -891,7 +891,7 @@ public class EmployeeProfileService {
         profile.setUpdatedAt(java.time.OffsetDateTime.now());
         mirrorPhotoToSharePoint(profile, ext, bytes);
         profileRepository.save(profile);
-        auditService.log(actor, "UPLOAD_PHOTO", "EmployeeProfile", profileId, null,
+        auditService.logInTransaction(actor, "UPLOAD_PHOTO", "EmployeeProfile", profileId, null,
                 "Photo mise à jour (demande approuvée)");
         log.info("Photo of profile {} replaced by an approved request", profileId);
     }

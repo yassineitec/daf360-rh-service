@@ -70,7 +70,8 @@ public class DemandHistoryService {
             switch (action) {
                 case "CREATE" -> rows.add(new Row(ts, "CREATED", actor, null, null, Map.of()));
                 case "REVIEW" -> rows.add(new Row(ts,
-                        "APPROUVEE".equals(after.get("statut")) ? "APPROVED" : "REJECTED", actor, null, null, Map.of()));
+                        "APPROUVEE".equals(after.get("statut")) ? "APPROVED" : "REJECTED", actor, null, null,
+                        details("comment", d.getReviewComment())));
                 case "CANCEL" -> rows.add(new Row(ts, "CANCELLED", actor, null, null, Map.of()));
                 case "CHANGE_HEADCOUNT" -> rows.add(new Row(ts, "HEADCOUNT_CHANGED", actor, null, null,
                         details("from", before.get("headcount"), "to", after.get("headcount"))));

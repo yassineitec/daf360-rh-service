@@ -5,15 +5,25 @@ import com.daf360.rh.domain.enums.RequestStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+
+import jakarta.persistence.LockModeType;
 
 import java.time.OffsetDateTime;
 import java.util.List;
 
 @Repository
-public interface EmployeeRequestRepository extends JpaRepository<EmployeeRequest, Long> {
+public interface EmployeeRequestRepository extends JpaRepository<EmployeeRequest, Long>,
+        JpaSpecificationExecutor<EmployeeRequest> {
+
+    /** Locks the request while it is decided: two officers clicking together, one decision. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT r FROM EmployeeRequest r WHERE r.id = :id")
+    java.util.Optional<EmployeeRequest> findByIdForUpdate(@Param("id") Long id);
 
     // No OrderBy in these names: a static OrderBy is applied *before* the Pageable's sort, which
     // made the front's ?sort= a mere tie-breaker. The default (newest first) is now set by the

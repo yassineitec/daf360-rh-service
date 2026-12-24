@@ -4,7 +4,7 @@ import com.daf360.rh.domain.EmployeeProfile;
 import com.daf360.rh.domain.EmployeeRequest;
 import com.daf360.rh.domain.RequestApproval;
 import com.daf360.rh.domain.RequestTypeCatalog;
-import com.daf360.rh.domain.enums.RequestCategory;
+import com.daf360.rh.domain.enums.RequestAction;
 import com.daf360.rh.domain.enums.RequestStatus;
 import com.daf360.rh.dto.requests.*;
 import com.daf360.rh.exception.AppException;
@@ -12,34 +12,55 @@ import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.notification.NotificationRoutingService;
 import com.daf360.rh.notification.RoutingContext;
 import com.daf360.rh.repository.*;
+import com.daf360.rh.requests.FieldChange;
+import com.daf360.rh.requests.RequestField;
+import com.daf360.rh.requests.RequestFieldService;
+import com.daf360.rh.requests.RequestTypeRules;
 import com.daf360.rh.service.pdf.PdfDocumentService;
+import com.daf360.rh.service.pdf.PdfGenerationException;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * Manages employee self-service requests end-to-end:
- *   submit → process (L1) → [PENDING_L2 → process (L2)] → APPROVED / REJECTED
+ * Employee self-service requests, from filing to closing (/rh/requests).
  *
- * Post-approval actions (triggered on APPROVED):
- *   DOCUMENT            → DocumentGenerationService.generate()
- *   PERSONAL_DATA_CHANGE → field update on EmployeeProfile (attachment_url carries new value JSON)
- *   BANK_DETAILS        → L2 required; on final APPROVED, HR updates profile fields
+ *   SUBMITTED ──take charge──▶ IN_REVIEW ──accept──▶ APPROVED
+ *                                  │  └─(two approvals)─▶ PENDING_L2 ──accept, someone else──▶ APPROVED
+ *                                  └──refuse (at any step, with a reason)──▶ REJECTED
  *
- * All state transitions are written to audit_log.
+ * Accepting DOES the work (V167): the profile is updated, the document generated or filed, the
+ * answer recorded — in the decision's transaction. If it fails the request stays open and the
+ * officer sees why. What accepting does is set per request type (RequestTypeRules).
+ *
+ * Every step is written to audit_log in the same transaction as the step itself.
  */
 @Slf4j
 @Service
@@ -55,7 +76,6 @@ public class EmployeeRequestService {
     private final RequestApprovalRepository    approvalRepo;
     private final RequestTypeCatalogRepository typeRepo;
     private final EmployeeProfileRepository    profileRepo;
-    private final DocumentGenerationService    docService;
     private final PdfDocumentService           pdfDocumentService;
     private final NotificationService          notificationService;
     private final NotificationRoutingService   notificationRoutingService;
@@ -64,15 +84,21 @@ public class EmployeeRequestService {
     private final com.daf360.rh.security.TenantService tenantService;
     private final com.daf360.rh.service.photo.PendingPhotoStore pendingPhotos;
     private final EmployeeProfileService       profileService;
+    private final RequestFieldService          fieldService;
 
     // ── Submit ────────────────────────────────────────────────────────────────
 
     /**
      * Employee submits a new request.
-     * Rule: only one open request of the same type per employee.
+     * Rules: for oneself only (the caller is the token's user, not the profileId sent), and one
+     * open request of the same type at a time.
      */
     public RequestResponseDto submitRequest(Long profileId, RequestSubmitDto dto, Authentication auth) {
         EmployeeProfile profile = findProfileOrThrow(profileId);
+        Long me = callerUserId(auth);
+        if (me == null || !me.equals(profile.getUserId())) {
+            throw new AppException(ErrorCode.FORBIDDEN, "Vous ne pouvez déposer une demande que pour vous-même.");
+        }
         RequestTypeCatalog type = findTypeOrThrow(dto.getTypeId());
 
         // Duplicate guard
@@ -81,6 +107,8 @@ public class EmployeeRequestService {
             throw new AppException(ErrorCode.REQUEST_DUPLICATE,
                     "Une demande de type " + type.getTypeCode() + " est déjà en cours");
         }
+
+        List<FieldChange> proposed = proposedChanges(profile, type, dto.getChanges());
 
         OffsetDateTime now = OffsetDateTime.now(PARIS);
         EmployeeRequest request = EmployeeRequest.builder()
@@ -92,6 +120,7 @@ public class EmployeeRequestService {
                 .status(RequestStatus.SUBMITTED)
                 .attachmentUrl(dto.getAttachmentUrl())
                 .closureComment(dto.getComment())
+                .fieldChanges(FieldChange.write(proposed))
                 .createdAt(now)
                 .build();
 
@@ -103,127 +132,427 @@ public class EmployeeRequestService {
                 "Demande " + type.getDisplayNameFr() + " soumise par profileId=" + profileId
                 + "\nSLA: " + type.getDefaultSlaDays() + " jour(s)");
 
-        auditService.log(actorId(auth), "SUBMIT_REQUEST", "EmployeeRequest", saved.getId(),
+        auditService.logInTransaction(actorId(auth), "SUBMIT_REQUEST", "EmployeeRequest", saved.getId(),
                 null, type.getTypeCode());
-        return toDto(saved, type);
+        return toDetail(saved, type, auth);
+    }
+
+    /** The employee's new values, checked; those identical to the profile are left out. */
+    private List<FieldChange> proposedChanges(EmployeeProfile profile, RequestTypeCatalog type,
+                                              Map<String, String> input) {
+        if (input == null || input.isEmpty()) return List.of();
+        List<FieldChange> out = new ArrayList<>();
+        fieldService.check(profile, RequestTypeRules.fieldsOf(type), input).forEach((f, v) -> {
+            String current = f.read(profile);
+            if (!v.text().equals(current)) {
+                out.add(new FieldChange(f.code(), current, v.text(), v.ref(), null, null, null));
+            }
+        });
+        if (out.isEmpty()) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                    "Aucune nouvelle valeur : les informations saisies sont celles du dossier.");
+        }
+        return out;
+    }
+
+    // ── Take in charge ────────────────────────────────────────────────────────
+
+    /**
+     * « Prendre en charge »: the caller becomes the officer of the request, which moves to
+     * IN_REVIEW — from then on the employee can no longer cancel it. A colleague may take it over;
+     * both moves are logged. Nothing is decided here.
+     */
+    public RequestResponseDto takeCharge(Long requestId, Authentication auth) {
+        EmployeeRequest request = lockForDecision(requestId, auth);
+        requireAuthority(auth, HR_DESK);
+        if (request.getStatus() != RequestStatus.SUBMITTED && request.getStatus() != RequestStatus.IN_REVIEW) {
+            throw wrongStatus(request);
+        }
+        assignTo(request, callerUserId(auth), auth);
+        return toDetail(requestRepo.save(request), findTypeOrThrow(request.getRequestTypeId()), auth);
+    }
+
+    private void assignTo(EmployeeRequest request, Long officer, Authentication auth) {
+        Long previous = request.getAssignedOfficerId();
+        if (request.getStatus() == RequestStatus.IN_REVIEW && officer.equals(previous)) return;
+        OffsetDateTime now = OffsetDateTime.now(PARIS);
+        if (request.getStatus() == RequestStatus.IN_REVIEW && previous != null) {
+            auditService.logInTransaction(actorId(auth), "TAKE_OVER_REQUEST", "EmployeeRequest", request.getId(),
+                    previous.toString(), officer.toString());
+        } else {
+            auditService.logInTransaction(actorId(auth), "TAKE_CHARGE_REQUEST", "EmployeeRequest", request.getId(),
+                    request.getStatus().name(), RequestStatus.IN_REVIEW.name());
+        }
+        request.setStatus(RequestStatus.IN_REVIEW);
+        request.setAssignedOfficerId(officer);
+        request.setTakenInChargeAt(now);
+        request.setUpdatedAt(now);
     }
 
     // ── Process ───────────────────────────────────────────────────────────────
 
     /**
-     * HR Officer or Finance Officer processes a request.
+     * Accept or refuse. Deciding without « Prendre en charge » first assigns the request to the
+     * caller. The officer is always the token's user; the officerId of older clients is ignored.
      *
-     * Flow for single-level types (L1):
-     *   SUBMITTED → IN_REVIEW → APPROVED / REJECTED
-     *
-     * Flow for L2 types (BANK_DETAILS):
-     *   SUBMITTED → IN_REVIEW → (L1 APPROVED) → PENDING_L2 → (L2 APPROVED) → APPROVED
-     *   Any REJECTED at any level → REJECTED immediately
+     * @param file optional PDF: the document itself (PROVIDE_DOCUMENT) or an attachment (REPLY)
      */
-    public RequestResponseDto processRequest(Long requestId, RequestProcessDto dto, Authentication auth) {
+    public RequestResponseDto processRequest(Long requestId, RequestProcessDto dto, MultipartFile file,
+                                             Authentication auth) {
+        EmployeeRequest request = lockForDecision(requestId, auth);
+        RequestTypeCatalog type = findTypeOrThrow(request.getRequestTypeId());
+        if (!OPEN_STATUSES.contains(request.getStatus())) throw wrongStatus(request);
+
+        Long officer = callerUserId(auth);
+        boolean second = request.getStatus() == RequestStatus.PENDING_L2;
+        requireAuthority(auth, second ? RequestFieldService.APPROVE_SENSITIVE : HR_DESK);
+        if (second && approvalRepo.findByEmployeeRequestIdOrderByDecisionDate(requestId).stream()
+                .anyMatch(a -> "APPROVED".equals(a.getDecision()) && officer.equals(a.getApproverId()))) {
+            throw new AppException(ErrorCode.REQUEST_FOUR_EYES);
+        }
+
+        boolean approved = "APPROVED".equals(dto.getDecision());
+        String comment = blankToNull(dto.getComment());
+        if (!approved && comment == null) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Le motif du refus est obligatoire.");
+        }
+        if (!approved && file != null) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Un refus ne porte pas de document.");
+        }
+
+        if (!second) assignTo(request, officer, auth);
+        String before = request.getStatus().name();
+        boolean toSecond = approved && !second && RequestTypeRules.needsSecondApproval(type);
+
+        if (approved) accept(request, type, dto, comment, file, !toSecond, auth);
+
+        OffsetDateTime now = OffsetDateTime.now(PARIS);
+        approvalRepo.save(RequestApproval.builder()
+                .employeeRequestId(requestId)
+                .level(second ? "L2" : "L1")
+                .approverId(officer)
+                .decision(approved ? "APPROVED" : "REJECTED")
+                .comment(comment)
+                .decisionDate(now)
+                .build());
+
+        request.setStatus(toSecond ? RequestStatus.PENDING_L2 : approved ? RequestStatus.APPROVED : RequestStatus.REJECTED);
+        request.setUpdatedAt(now);
+        if (!toSecond) {
+            request.setResolutionDate(now);
+            request.setDecisionComment(comment);
+        }
+        EmployeeRequest saved = requestRepo.save(request);
+        auditService.logInTransaction(actorId(auth), "PROCESS_REQUEST_" + (approved ? "APPROVED" : "REJECTED"),
+                "EmployeeRequest", requestId, before, saved.getStatus().name());
+
+        if (toSecond) {
+            notificationService.sendToFinance(
+                    "Validation L2 requise — demande #" + requestId,
+                    "La demande " + type.getDisplayNameFr() + " de profileId="
+                    + request.getEmployeeProfileId() + " nécessite votre validation.");
+        } else {
+            if (!approved) deletePendingPhotoOnCommit(request);   // a refused photo is not kept
+            notifyRequester(request, type, approved ? "REQUEST_APPROVED" : "REQUEST_REJECTED", comment);
+        }
+        return toDetail(saved, type, auth);
+    }
+
+    /**
+     * Does what the type says. {@code last} = false on the first of two approvals: the values are
+     * checked and kept, nothing is written yet.
+     */
+    private void accept(EmployeeRequest request, RequestTypeCatalog type, RequestProcessDto dto, String comment,
+                        MultipartFile file, boolean last, Authentication auth) {
+        RequestAction action = actionOf(request, type);
+        if (file != null && (!last || action == RequestAction.UPDATE_PROFILE)) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                    last ? "Cette demande ne porte pas de document." : "Le document se joint à la seconde validation.");
+        }
+        switch (action) {
+            case UPDATE_PROFILE -> {
+                if (RequestTypeRules.fieldsOf(type).contains(RequestField.PHOTO)) {
+                    if (last) applyPhoto(request, auth);
+                } else {
+                    acceptFields(request, type, dto, last, auth);
+                }
+            }
+            case PROVIDE_DOCUMENT -> { if (last) provideDocument(request, type, dto, file, auth); }
+            case REPLY -> {
+                if (comment == null) {
+                    throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                            "Écrivez la réponse au salarié avant d'accepter.");
+                }
+                if (file != null) fileDocument(request, type, file, auth);
+            }
+        }
+    }
+
+    private void acceptFields(EmployeeRequest request, RequestTypeCatalog type, RequestProcessDto dto,
+                              boolean last, Authentication auth) {
+        EmployeeProfile profile = findProfileOrThrow(request.getEmployeeProfileId());
+        List<FieldChange> stored = FieldChange.parse(request.getFieldChanges());
+        boolean second = request.getStatus() == RequestStatus.PENDING_L2;
+        boolean kept = stored.stream().anyMatch(c -> c.applied() != null);
+        List<RequestField> allowed = fieldsOf(request, type);
+
+        List<FieldChange> accepted;
+        if (second && kept) {
+            // The second approver confirms what the first one checked: changing it here would
+            // leave the new value seen by one person only.
+            if (dto.getChanges() != null && !dto.getChanges().isEmpty()) {
+                throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                        "La seconde validation porte sur les valeurs déjà vérifiées : refusez la demande si elles sont fausses.");
+            }
+            accepted = stored;
+        } else {
+            if (allowed.stream().anyMatch(RequestField::sensitive)
+                    && fieldService.visibility(profile, auth) != RequestFieldService.Visibility.CLEAR) {
+                throw new AppException(ErrorCode.FORBIDDEN,
+                        "Il faut pouvoir lire les données bancaires du salarié pour valider cette demande.");
+            }
+            Map<String, String> input = dto.getChanges() != null ? dto.getChanges() : requestedValues(stored);
+            Map<RequestField, RequestFieldService.Value> values = fieldService.check(profile, allowed, input);
+            if (values.isEmpty()) {
+                throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                        "Saisissez la nouvelle valeur avant d'accepter la demande.");
+            }
+            accepted = merge(stored, values, profile);
+        }
+        if (last) {
+            accepted = fieldService.apply(request.getEmployeeProfileId(), accepted, actorId(auth),
+                    "Demande #" + request.getId() + " — " + type.getDisplayNameFr());
+        }
+        request.setFieldChanges(FieldChange.write(accepted));
+    }
+
+    private static Map<String, String> requestedValues(List<FieldChange> stored) {
+        Map<String, String> m = new HashMap<>();
+        stored.forEach(c -> m.put(c.field(), c.requestedRef() != null ? c.requestedRef() : c.requested()));
+        return m;
+    }
+
+    /** What was asked + what HR keeps. A requested field HR leaves out stays, without applied value. */
+    private static List<FieldChange> merge(List<FieldChange> stored, Map<RequestField, RequestFieldService.Value> values,
+                                           EmployeeProfile profile) {
+        List<FieldChange> out = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (FieldChange c : stored) {
+            seen.add(c.field());
+            RequestField f = RequestField.byCode(c.field()).orElse(null);
+            RequestFieldService.Value v = f == null ? null : values.get(f);
+            out.add(new FieldChange(c.field(), c.submittedBefore(), c.requested(), c.requestedRef(),
+                    f == null ? null : f.read(profile), v == null ? null : v.text(), v == null ? null : v.ref()));
+        }
+        values.forEach((f, v) -> {
+            if (!seen.contains(f.code())) {
+                out.add(new FieldChange(f.code(), null, null, null, f.read(profile), v.text(), v.ref()));
+            }
+        });
+        return out;
+    }
+
+    private void applyPhoto(EmployeeRequest request, Authentication auth) {
+        // Kept on disk so the request still shows what was approved.
+        Long profileId = request.getEmployeeProfileId();
+        var photo = pendingPhotos.read(profileId, request.getAttachmentUrl()).orElseThrow(() ->
+                new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                        "La photo proposée est introuvable : la demande ne peut pas être approuvée."));
+        profileService.applyApprovedPhoto(profileId, photo.bytes(), photo.ext(), actorId(auth));
+    }
+
+    private void provideDocument(EmployeeRequest request, RequestTypeCatalog type, RequestProcessDto dto,
+                                 MultipartFile file, Authentication auth) {
+        if (file != null) {
+            fileDocument(request, type, file, auth);
+            return;
+        }
+        // Already produced for this request before the decision: nothing more to create.
+        if (pdfDocumentService.findByRequest(request.getId()).isPresent()) return;
+        if (!PdfDocumentService.canGenerate(type.getTypeCode())) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                    "Ce document n'est pas généré par l'application : joignez le PDF pour accepter la demande.");
+        }
+        try {
+            var doc = pdfDocumentService.generateForRequest(type.getTypeCode(), request.getEmployeeProfileId(),
+                    request.getId(), callerUserId(auth), dto.getLang() == null ? "fr" : dto.getLang());
+            deleteFileOnRollback(doc.getFileUrl());
+        } catch (PdfGenerationException e) {
+            throw generationFailed(request.getId(), e);
+        }
+    }
+
+    private void fileDocument(EmployeeRequest request, RequestTypeCatalog type, MultipartFile file, Authentication auth) {
+        try {
+            var doc = pdfDocumentService.saveUploadedForRequest(type.getTypeCode(), request.getEmployeeProfileId(),
+                    request.getId(), callerUserId(auth), pdfBytes(file));
+            deleteFileOnRollback(doc.getFileUrl());
+        } catch (PdfGenerationException e) {
+            log.error("Document of request {} not stored: {}", request.getId(), e.getMessage());
+            throw new AppException(ErrorCode.DOCUMENT_GENERATION_FAILED,
+                    "Le document n'a pas pu être enregistré. La demande reste ouverte.");
+        }
+    }
+
+    /** PDF only: every screen that opens these documents reads them as PDF. */
+    private static byte[] pdfBytes(MultipartFile file) {
+        if (file.getSize() > MAX_PDF_BYTES) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Document trop volumineux. Taille maximale : 10 Mo.");
+        }
+        byte[] bytes;
+        try {
+            bytes = file.getBytes();
+        } catch (IOException e) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Le document n'a pas pu être lu.");
+        }
+        if (bytes.length < 5 || bytes[0] != '%' || bytes[1] != 'P' || bytes[2] != 'D' || bytes[3] != 'F') {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Le document doit être un PDF.");
+        }
+        return bytes;
+    }
+
+    private static AppException generationFailed(Long requestId, Exception e) {
+        log.error("Document of request {} not generated: {}", requestId, e.getMessage());
+        return new AppException(ErrorCode.DOCUMENT_GENERATION_FAILED,
+                "Le document n'a pas pu être généré. La demande reste ouverte : réessayez ou joignez un PDF.");
+    }
+
+    /** The document as it would be generated, for the officer to check before accepting. Saves nothing. */
+    @Transactional(readOnly = true)
+    public byte[] previewDocument(Long requestId, String lang, Authentication auth) {
         EmployeeRequest request = findRequestOrThrow(requestId);
-        // Review RH-017: the caller's entities only (the list was scoped, /process was not),
-        // and four-eyes — an HR agent never decides on their own request.
-        if (!inScope(paysOf(request))) {
+        requireDecidable(request, auth);
+        requireAuthority(auth, HR_DESK);
+        if (!OPEN_STATUSES.contains(request.getStatus())) throw wrongStatus(request);
+        RequestTypeCatalog type = findTypeOrThrow(request.getRequestTypeId());
+        if (actionOf(request, type) != RequestAction.PROVIDE_DOCUMENT) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Cette demande ne porte pas de document.");
+        }
+        try {
+            return pdfDocumentService.previewForRequest(type.getTypeCode(), request.getEmployeeProfileId(),
+                    "en".equalsIgnoreCase(lang) ? "en" : "fr");
+        } catch (PdfGenerationException e) {
+            throw generationFailed(requestId, e);
+        }
+    }
+
+    /** One document of a request, for whoever may see it — the employee once it is accepted. */
+    @Transactional(readOnly = true)
+    public byte[] documentFile(Long requestId, Long documentId, Authentication auth) {
+        requireReadable(requestId, auth);
+        if (!documentsVisible(requestId, auth)
+                || !Objects.equals(pdfDocumentService.requestOf(documentId), requestId)) {
+            throw new AppException(ErrorCode.NOT_FOUND, "Document introuvable: " + documentId);
+        }
+        try {
+            return pdfDocumentService.downloadDocument(documentId);
+        } catch (PdfGenerationException e) {
+            throw new AppException(ErrorCode.NOT_FOUND, "Le fichier de ce document est introuvable.");
+        }
+    }
+
+    /** The employee sees the documents of an accepted request only, never a draft. */
+    @Transactional(readOnly = true)
+    public boolean documentsVisible(Long requestId, Authentication auth) {
+        EmployeeRequest r = findRequestOrThrow(requestId);
+        return r.getStatus() == RequestStatus.APPROVED || !isRequester(r, auth);
+    }
+
+    private void notifyRequester(EmployeeRequest request, RequestTypeCatalog type, String event, String comment) {
+        EmployeeProfile requester = profileRepo.findById(request.getEmployeeProfileId()).orElse(null);
+        if (requester == null || requester.getUserId() == null) return;
+        try {
+            notificationRoutingService.resolveAndDispatch(RoutingContext.builder()
+                    .eventCode(event)
+                    .subjectUserId(requester.getUserId())
+                    .paysId(requester.getPaysId())
+                    .templateVars(Map.of(
+                            "requestType", type.getDisplayNameFr(),
+                            "comment", comment != null ? comment : ""))
+                    .build());
+        } catch (Exception e) {
+            log.warn("{} notification failed for userId={}: {}", event, requester.getUserId(), e.getMessage());
+        }
+    }
+
+    // ── Who may decide ────────────────────────────────────────────────────────
+
+    /** The request, locked: two officers deciding at the same time get one decision. */
+    private EmployeeRequest lockForDecision(Long requestId, Authentication auth) {
+        EmployeeRequest request = requestRepo.findByIdForUpdate(requestId).orElseThrow(() ->
+                new AppException(ErrorCode.REQUEST_NOT_FOUND, "Demande introuvable: id=" + requestId));
+        requireDecidable(request, auth);
+        return request;
+    }
+
+    /** Review RH-017: a request of the caller's entities, and never their own. */
+    private void requireDecidable(EmployeeRequest request, Authentication auth) {
+        if (callerUserId(auth) == null || !inScope(paysOf(request))) {
             throw new AccessDeniedException("Demande hors de votre périmètre");
         }
         if (isRequester(request, auth)) {
-            throw new AppException(ErrorCode.FORBIDDEN,
-                    "Vous ne pouvez pas traiter votre propre demande.");
+            throw new AppException(ErrorCode.FORBIDDEN, "Vous ne pouvez pas traiter votre propre demande.");
         }
-        RequestTypeCatalog type = findTypeOrThrow(request.getRequestTypeId());
+    }
 
-        if (!List.of(RequestStatus.SUBMITTED, RequestStatus.IN_REVIEW, RequestStatus.PENDING_L2)
-                .contains(request.getStatus())) {
-            throw new AppException(ErrorCode.REQUEST_WRONG_STATUS,
-                    "Impossible de traiter une demande au statut " + request.getStatus());
+    private static void requireAuthority(Authentication auth, String code) {
+        if (!hasAuthority(auth, code)) throw new AccessDeniedException("Permission requise : " + code);
+    }
+
+    private static AppException wrongStatus(EmployeeRequest request) {
+        return new AppException(ErrorCode.REQUEST_WRONG_STATUS,
+                "Impossible de traiter une demande au statut " + request.getStatus());
+    }
+
+    // ── Settings of a request ─────────────────────────────────────────────────
+
+    /**
+     * What accepting this request does. The type's setting, except: values already proposed are
+     * still applied if the type was changed meanwhile, and a photo request sent without a picture
+     * (before 2026-12-14) is simply answered.
+     */
+    private static RequestAction actionOf(EmployeeRequest r, RequestTypeCatalog type) {
+        if (!FieldChange.parse(r.getFieldChanges()).isEmpty()) return RequestAction.UPDATE_PROFILE;
+        RequestAction action = RequestTypeRules.actionOf(type);
+        if (action == RequestAction.UPDATE_PROFILE && RequestTypeRules.fieldsOf(type).contains(RequestField.PHOTO)
+                && !com.daf360.rh.service.photo.PendingPhotoStore.isPendingPhoto(r.getAttachmentUrl())) {
+            return RequestAction.REPLY;
         }
+        return action;
+    }
 
-        boolean isL2Type = "L2".equals(type.getApprovalLevel());
-        boolean isPendingL2 = request.getStatus() == RequestStatus.PENDING_L2;
-        boolean isApproved = "APPROVED".equalsIgnoreCase(dto.getDecision());
+    /** The type's fields, plus those this request already carries. Without the photo. */
+    private static List<RequestField> fieldsOf(EmployeeRequest r, RequestTypeCatalog type) {
+        Set<RequestField> out = new LinkedHashSet<>(RequestTypeRules.fieldsOf(type));
+        FieldChange.parse(r.getFieldChanges()).forEach(c -> RequestField.byCode(c.field()).ifPresent(out::add));
+        out.remove(RequestField.PHOTO);
+        return List.copyOf(out);
+    }
 
-        // Determine approval level
-        String level = isPendingL2 ? "L2" : "L1";
+    // ── Files and the transaction ─────────────────────────────────────────────
 
-        // Write approval record
-        RequestApproval approval = RequestApproval.builder()
-                .employeeRequestId(requestId)
-                .level(level)
-                .approverId(dto.getOfficerId())
-                .decision(dto.getDecision().toUpperCase())
-                .comment(dto.getComment())
-                .decisionDate(OffsetDateTime.now(PARIS))
-                .build();
-        approvalRepo.save(approval);
-
-        OffsetDateTime now = OffsetDateTime.now(PARIS);
-        String before = request.getStatus().name();
-
-        // Load requesting employee's userId once (used for personal notification)
-        EmployeeProfile requester = profileRepo.findById(request.getEmployeeProfileId()).orElse(null);
-        Long requesterUserId = requester != null ? requester.getUserId() : null;
-        Long requesterPaysId = requester != null ? requester.getPaysId() : null;
-
-        if (!isApproved) {
-            // Rejection terminates the flow at any level
-            request.setStatus(RequestStatus.REJECTED);
-            request.setResolutionDate(now);
-            request.setClosureComment(dto.getComment());
-            // A refused photo is not kept (CHANGEMENT_PHOTO).
-            pendingPhotos.delete(request.getEmployeeProfileId(), request.getAttachmentUrl());
-            // Notify the requesting employee
-            if (requesterUserId != null) {
-                try {
-                    notificationRoutingService.resolveAndDispatch(RoutingContext.builder()
-                            .eventCode("REQUEST_REJECTED")
-                            .subjectUserId(requesterUserId)
-                            .paysId(requesterPaysId)
-                            .templateVars(java.util.Map.of(
-                                    "requestType", type.getDisplayNameFr(),
-                                    "comment", dto.getComment() != null ? dto.getComment() : ""
-                            ))
-                            .build());
-                } catch (Exception e) {
-                    log.warn("REQUEST_REJECTED notification failed for userId={}: {}", requesterUserId, e.getMessage());
-                }
+    private static void deleteFileOnRollback(String path) {
+        if (path == null || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCompletion(int status) {
+                if (status != STATUS_ROLLED_BACK) return;
+                try { Files.deleteIfExists(Path.of(path)); }
+                catch (IOException e) { log.warn("File {} left behind by a cancelled decision: {}", path, e.getMessage()); }
             }
-        } else if (isL2Type && !isPendingL2) {
-            // L2 type, first approval: move to PENDING_L2
-            request.setStatus(RequestStatus.PENDING_L2);
-            notificationService.sendToFinance(
-                    "Validation L2 requise — demande #" + requestId,
-                    "La demande " + type.getDisplayNameFr() + " (BANK_DETAILS) de profileId="
-                    + request.getEmployeeProfileId() + " nécessite votre validation.");
-        } else {
-            // Final approval (L1 non-L2 type OR L2 second approval)
-            request.setStatus(RequestStatus.APPROVED);
-            request.setResolutionDate(now);
-            request.setAssignedOfficerId(dto.getOfficerId());
-            executePostApprovalAction(request, type, dto.getOfficerId());
-            // Notify the requesting employee that their document is ready
-            if (requesterUserId != null) {
-                try {
-                    notificationRoutingService.resolveAndDispatch(RoutingContext.builder()
-                            .eventCode("REQUEST_APPROVED")
-                            .subjectUserId(requesterUserId)
-                            .paysId(requesterPaysId)
-                            .templateVars(java.util.Map.of(
-                                    "requestType", type.getDisplayNameFr()
-                            ))
-                            .build());
-                } catch (Exception e) {
-                    log.warn("REQUEST_APPROVED notification failed for userId={}: {}", requesterUserId, e.getMessage());
-                }
-            }
+        });
+    }
+
+    /** Deleted only once the decision is saved: a rollback must leave the photo in place. */
+    private void deletePendingPhotoOnCommit(EmployeeRequest request) {
+        Long profileId = request.getEmployeeProfileId();
+        String attachment = request.getAttachmentUrl();
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            pendingPhotos.delete(profileId, attachment);
+            return;
         }
-
-        request.setUpdatedAt(now);
-        EmployeeRequest saved = requestRepo.save(request);
-
-        auditService.log(actorId(auth), "PROCESS_REQUEST_" + dto.getDecision().toUpperCase(),
-                "EmployeeRequest", requestId, before, saved.getStatus().name());
-        return toDto(saved, type);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { pendingPhotos.delete(profileId, attachment); }
+        });
     }
 
     // ── Cancel ────────────────────────────────────────────────────────────────
@@ -233,7 +562,9 @@ public class EmployeeRequestService {
      * parameter let anyone cancel anyone's SUBMITTED request. It is still accepted, and ignored.
      */
     public RequestResponseDto cancelRequest(Long requestId, Authentication auth) {
-        EmployeeRequest request = findRequestOrThrow(requestId);
+        // Locked: an officer may be taking the request in charge at the same moment.
+        EmployeeRequest request = requestRepo.findByIdForUpdate(requestId).orElseThrow(() ->
+                new AppException(ErrorCode.REQUEST_NOT_FOUND, "Demande introuvable: id=" + requestId));
 
         if (!isRequester(request, auth)) {
             throw new AppException(ErrorCode.FORBIDDEN, "Vous ne pouvez annuler que vos propres demandes");
@@ -245,9 +576,9 @@ public class EmployeeRequestService {
         request.setStatus(RequestStatus.CANCELLED);
         request.setUpdatedAt(OffsetDateTime.now(PARIS));
         EmployeeRequest saved = requestRepo.save(request);
-        pendingPhotos.delete(request.getEmployeeProfileId(), request.getAttachmentUrl());
+        deletePendingPhotoOnCommit(request);
 
-        auditService.log(actorId(auth), "CANCEL_REQUEST", "EmployeeRequest", requestId,
+        auditService.logInTransaction(actorId(auth), "CANCEL_REQUEST", "EmployeeRequest", requestId,
                 RequestStatus.SUBMITTED.name(), RequestStatus.CANCELLED.name());
         return toDto(saved, findTypeOrThrow(request.getRequestTypeId()));
     }
@@ -269,7 +600,7 @@ public class EmployeeRequestService {
     }
 
     @Transactional(readOnly = true)
-    public Page<RequestResponseDto> listRequests(RequestFilterDto filter, Pageable pageable) {
+    public Page<RequestResponseDto> listRequests(RequestFilterDto filter, Pageable pageable, Authentication auth) {
         if (filter.getProfileId() != null && filter.getStatus() != null) {
             return requestRepo.findByEmployeeProfileIdAndStatus(
                     filter.getProfileId(), filter.getStatus(), withDefaultSort(pageable))
@@ -287,7 +618,13 @@ public class EmployeeRequestService {
         List<Long> paysIds = tenantService.resolvePaysList(filter.getPaysIds());
         Pageable sorted = withDefaultSort(pageable);
         Page<EmployeeRequest> page;
-        if (paysIds == null) {
+        if (!hasAuthority(auth, HR_DESK)) {
+            // A second approver who is not of the RH desk: the two-approval requests only.
+            Specification<EmployeeRequest> spec = twoApprovals(paysIds, filter.getStatus());
+            page = requestRepo.findAll(onlyOpen(filter) ? spec.and(openIn(null)) : spec, sorted);
+        } else if (onlyOpen(filter)) {
+            page = requestRepo.findAll(openIn(paysIds), sorted);
+        } else if (paysIds == null) {
             page = filter.getStatus() != null
                     ? requestRepo.findByStatus(filter.getStatus(), sorted)
                     : requestRepo.findAll(sorted);
@@ -297,6 +634,32 @@ public class EmployeeRequestService {
                     : requestRepo.findByPaysIdIn(paysIds, sorted);
         }
         return page.map(r -> toDto(r, safeType(r.getRequestTypeId())));
+    }
+
+    private static boolean onlyOpen(RequestFilterDto filter) {
+        return filter.isOpen() && filter.getStatus() == null;
+    }
+
+    /** The undecided requests of these countries; null = every country. */
+    private static Specification<EmployeeRequest> openIn(List<Long> paysIds) {
+        return (r, q, cb) -> {
+            Predicate open = r.get("status").in(OPEN_STATUSES);
+            if (paysIds == null) return open;
+            return paysIds.isEmpty() ? cb.disjunction() : cb.and(open, r.get("paysId").in(paysIds));
+        };
+    }
+
+    private static Specification<EmployeeRequest> twoApprovals(List<Long> paysIds, RequestStatus status) {
+        return (r, q, cb) -> {
+            var types = q.subquery(Long.class);
+            var t = types.from(RequestTypeCatalog.class);
+            types.select(t.get("id")).where(cb.equal(t.get("approvalLevel"), "L2"));
+            List<Predicate> all = new ArrayList<>();
+            all.add(r.get("requestTypeId").in(types));
+            if (paysIds != null) all.add(paysIds.isEmpty() ? cb.disjunction() : r.get("paysId").in(paysIds));
+            if (status != null) all.add(cb.equal(r.get("status"), status));
+            return cb.and(all.toArray(new Predicate[0]));
+        };
     }
 
     /**
@@ -314,70 +677,24 @@ public class EmployeeRequestService {
      * Review RH-019: reading one request (GET /{id}, /historique, /document) — the requester
      * themself, or HR_UPDATE_PROFILE when the request is in the caller's entities. Was open to
      * any signed-in user (reason, attachment, name, generated documents by the request's number).
+     * The second approver reads the two-approval requests of their entities.
      */
     @Transactional(readOnly = true)
     public void requireReadable(Long requestId, Authentication auth) {
         EmployeeRequest r = findRequestOrThrow(requestId);
         if (isRequester(r, auth)) return;
         if (hasAuthority(auth, HR_DESK) && inScope(paysOf(r))) return;
+        if (hasAuthority(auth, RequestFieldService.APPROVE_SENSITIVE) && inScope(paysOf(r))) {
+            RequestTypeCatalog type = safeType(r.getRequestTypeId());
+            if (type != null && RequestTypeRules.needsSecondApproval(type)) return;
+        }
         throw new AccessDeniedException("Demande hors de votre périmètre");
     }
 
     @Transactional(readOnly = true)
-    public RequestResponseDto getById(Long id) {
+    public RequestResponseDto getById(Long id, Authentication auth) {
         EmployeeRequest r = findRequestOrThrow(id);
-        return toDto(r, safeType(r.getRequestTypeId()));
-    }
-
-    // ── Post-approval actions ─────────────────────────────────────────────────
-
-    private void executePostApprovalAction(EmployeeRequest request, RequestTypeCatalog type, Long actorId) {
-        if (type.getCategory() == RequestCategory.DOCUMENT) {
-            Long profileId = request.getEmployeeProfileId();
-            Long requestId = request.getId();
-            // Route attestation types to the new PDF service; fall back to legacy for others
-            switch (type.getTypeCode()) {
-                case "ATTESTATION_TRAVAIL" -> {
-                    try { pdfDocumentService.generateAttestationTravailPdf(profileId, requestId, actorId); }
-                    catch (Exception e) { log.warn("Attestation travail PDF failed for request {}: {}", requestId, e.getMessage()); }
-                }
-                case "ATTESTATION_SALAIRE" -> {
-                    try { pdfDocumentService.generateAttestationSalairePdf(profileId, requestId, actorId); }
-                    catch (Exception e) { log.warn("Attestation salaire PDF skipped for request {}: {}", requestId, e.getMessage()); }
-                }
-                case "ATTESTATION_NON_BENEFICE_PRET" -> {
-                    try { pdfDocumentService.generateAttestationNonBeneficePretPdf(profileId, requestId, actorId); }
-                    catch (Exception e) { log.warn("Attestation pret PDF failed for request {}: {}", requestId, e.getMessage()); }
-                }
-                case "ATTESTATION_TITULARISATION" -> {
-                    try { pdfDocumentService.generateAttestationTitularisationPdf(profileId, requestId, actorId); }
-                    catch (Exception e) { log.warn("Attestation titularisation PDF skipped for request {}: {}", requestId, e.getMessage()); }
-                }
-                case "ATTESTATION_DOMICILIATION_SALAIRE" -> {
-                    try { pdfDocumentService.generateAttestationDomiciliationSalairePdf(profileId, requestId, actorId); }
-                    catch (Exception e) { log.warn("Attestation domiciliation PDF skipped for request {}: {}", requestId, e.getMessage()); }
-                }
-                default -> {
-                    // Legacy PDFBox generation for other document types
-                    EmployeeProfile profile = findProfileOrThrow(profileId);
-                    docService.generate(request, type, profile, actorId);
-                }
-            }
-        } else if ("CHANGEMENT_PHOTO".equals(type.getTypeCode())
-                && com.daf360.rh.service.photo.PendingPhotoStore.isPendingPhoto(request.getAttachmentUrl())) {
-            // The proposed photo becomes the profile photo (2026-12-14). Kept on disk so the
-            // request still shows what was approved.
-            Long profileId = request.getEmployeeProfileId();
-            var photo = pendingPhotos.read(profileId, request.getAttachmentUrl()).orElseThrow(() ->
-                    new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
-                            "La photo proposée est introuvable : la demande ne peut pas être approuvée."));
-            profileService.applyApprovedPhoto(profileId, photo.bytes(), photo.ext(),
-                    actorId == null ? "SYSTEM" : actorId.toString());
-        } else if (type.getCategory() == RequestCategory.PERSONAL_DATA_CHANGE) {
-            log.info("Personal data change approved for requestId={} — manual follow-up required", request.getId());
-        } else if (type.getCategory() == RequestCategory.BANK_DETAILS) {
-            log.info("Bank details update approved (L2) for requestId={} — HR to update profile", request.getId());
-        }
+        return toDetail(r, safeType(r.getRequestTypeId()), auth);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
@@ -401,6 +718,48 @@ public class EmployeeRequestService {
         return typeRepo.findById(typeId).orElse(null);
     }
 
+    /** The request with its old / requested / applied values, masked for this reader. */
+    private RequestResponseDto toDetail(EmployeeRequest r, RequestTypeCatalog type, Authentication auth) {
+        RequestResponseDto dto = toDto(r, type);
+        EmployeeProfile profile = profileRepo.findById(r.getEmployeeProfileId()).orElse(null);
+        if (type == null || profile == null) return dto;
+        dto.setDocumentLanguages(pdfDocumentService.requestLanguages(type.getTypeCode(), profile.getPaysId()));
+        Map<String, FieldChange> stored = FieldChange.parse(r.getFieldChanges()).stream()
+                .collect(Collectors.toMap(FieldChange::field, c -> c, (a, b) -> a));
+        RequestFieldService.Visibility visibility = fieldService.visibility(profile, auth);
+        boolean open = OPEN_STATUSES.contains(r.getStatus());
+        dto.setFields(fieldsOf(r, type).stream().map(f -> {
+            FieldChange c = stored.get(f.code());
+            // Closed: the value of that day, not today's.
+            String current = open ? f.read(profile)
+                    : c == null ? null : c.applied() != null ? c.before() : c.submittedBefore();
+            boolean clear = !f.sensitive() || visibility == RequestFieldService.Visibility.CLEAR;
+            return new RequestFieldDto(f.code(), RequestFieldService.mask(f.code(), current, visibility),
+                    c == null ? null : RequestFieldService.mask(f.code(), c.requested(), visibility),
+                    c == null || !clear ? null : c.requestedRef(),
+                    c == null ? null : RequestFieldService.mask(f.code(), c.applied(), visibility),
+                    c == null || !clear ? null : c.appliedRef(),
+                    f.maxLength(), f.sensitive(), !clear);
+        }).filter(f -> open || f.requested() != null || f.applied() != null).toList());
+        return dto;
+    }
+
+    /**
+     * Before V167 a refusal overwrote the employee's message with its reason: on such a request
+     * closure_comment is the reason, and the message is lost.
+     */
+    public static String employeeMessage(RequestStatus status, String closure, String decision) {
+        return status == RequestStatus.REJECTED && decision == null ? null : closure;
+    }
+
+    public static String decisionComment(RequestStatus status, String closure, String decision) {
+        return decision == null && status == RequestStatus.REJECTED ? closure : decision;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+
     RequestResponseDto toDto(EmployeeRequest r, RequestTypeCatalog type) {
         RequestResponseDto dto = new RequestResponseDto();
         dto.setId(r.getId());
@@ -410,6 +769,9 @@ public class EmployeeRequestService {
             dto.setTypeCode(type.getTypeCode());
             dto.setTypeDisplayNameFr(type.getDisplayNameFr());
             dto.setTypeDisplayNameEn(type.getDisplayNameEn());
+            dto.setAcceptanceAction(actionOf(r, type));
+            dto.setApprovalLevel(RequestTypeRules.needsSecondApproval(type) ? "L2" : "L1");
+            dto.setCanGenerateDocument(PdfDocumentService.canGenerate(type.getTypeCode()));
         }
         dto.setEmployeeName(resolveEmployeeName(r.getEmployeeProfileId()));
         dto.setPaysId(r.getPaysId());
@@ -422,7 +784,10 @@ public class EmployeeRequestService {
         dto.setAssignedOfficerId(r.getAssignedOfficerId());
         dto.setAssignedOfficerName(resolveOfficerName(r.getAssignedOfficerId()));
         dto.setResolutionDate(r.getResolutionDate());
-        dto.setClosureComment(r.getClosureComment());
+        dto.setTakenInChargeAt(r.getTakenInChargeAt());
+        dto.setEmployeeMessage(employeeMessage(r.getStatus(), r.getClosureComment(), r.getDecisionComment()));
+        dto.setDecisionComment(decisionComment(r.getStatus(), r.getClosureComment(), r.getDecisionComment()));
+        dto.setClosureComment(dto.getDecisionComment() != null ? dto.getDecisionComment() : r.getClosureComment());
         dto.setAttachmentUrl(r.getAttachmentUrl());
         dto.setCreatedAt(r.getCreatedAt());
         dto.setApprovals(
@@ -444,6 +809,7 @@ public class EmployeeRequestService {
 
     /** The RH desk: lists, processes and reads every request of its entities. */
     private static final String HR_DESK = "HR_UPDATE_PROFILE";
+    private static final long MAX_PDF_BYTES = 10L * 1024 * 1024;
 
     private static Long callerUserId(Authentication auth) {
         if (auth == null || auth.getPrincipal() == null) return null;

@@ -191,24 +191,17 @@ public class PdfDocumentService {
         return saveGeneratedDocument(null, "DECHARGE_RESPONSABILITE", bytes, verCode, generatedBy, fullName);
     }
 
-    // The 3-arg attestation overloads are what EmployeeRequestService calls from inside the
-    // approval transaction, wrapped in try/catch. REQUIRES_NEW for the same reason as the
-    // offboarding methods below: joining the caller's transaction, any failure here marked it
-    // rollback-only and the approval's commit then failed with UnexpectedRollbackException (500),
-    // despite the catch.
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateAttestationTravailPdf(Long employeeProfileId,
-                                                                    Long requestId,
-                                                                    Long generatedBy) {
-        return generateAttestationTravailPdf(employeeProfileId, requestId, generatedBy, "fr");
-    }
-
+    // Attestations: rendering is apart from saving, so a request can be previewed without
+    // leaving a file, a record or a SharePoint copy behind. Generated from a request, they join
+    // the decision's transaction: a failure leaves the request open.
     /** @param lang "fr" or "en" — which language's active template (see V99 migration) to
      * render; falls back to French if this pays has no template in the requested language. */
-    public GeneratedDocumentResponse generateAttestationTravailPdf(Long employeeProfileId,
-                                                                    Long requestId,
-                                                                    Long generatedBy,
-                                                                    String lang) {
+    public GeneratedDocumentResponse generateAttestationTravailPdf(Long employeeProfileId, Long requestId,
+                                                          Long generatedBy, String lang) {
+        return save(requestId, renderAttestationTravail(employeeProfileId, lang), generatedBy);
+    }
+
+    private Rendered renderAttestationTravail(Long employeeProfileId, String lang) {
         EmployeeDataDto emp    = loadEmployeeData(employeeProfileId);
         String          docRef = generateDocumentRef("RH-ATT-115", emp.getPaysId());
         String          verCode = generateVerificationCode();
@@ -219,7 +212,7 @@ public class PdfDocumentService {
             "Attestation de Travail", emp.getPaysId(), employeeProfileId, lang,
             Map.of("document.ref", docRef, "document.verificationCode", verCode));
         if (dbPdf.isPresent()) {
-            return saveGeneratedDocument(requestId, "ATTESTATION_TRAVAIL", dbPdf.get(), verCode, generatedBy,
+            return new Rendered("ATTESTATION_TRAVAIL", dbPdf.get(), verCode,
                     emp.getFullName(), sharepointLocation, emp.getPaysId());
         }
 
@@ -230,21 +223,16 @@ public class PdfDocumentService {
         data.put("hireDate",         formatMoisAnFr(emp.getHireDate()));
 
         byte[] bytes = pdfClient.generatePdf("attestation-travail", data);
-        return saveGeneratedDocument(requestId, "ATTESTATION_TRAVAIL", bytes, verCode, generatedBy,
+        return new Rendered("ATTESTATION_TRAVAIL", bytes, verCode,
                 emp.getFullName(), sharepointLocation, emp.getPaysId());
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateAttestationSalairePdf(Long employeeProfileId,
-                                                                    Long requestId,
-                                                                    Long generatedBy) {
-        return generateAttestationSalairePdf(employeeProfileId, requestId, generatedBy, "fr");
+    public GeneratedDocumentResponse generateAttestationSalairePdf(Long employeeProfileId, Long requestId,
+                                                          Long generatedBy, String lang) {
+        return save(requestId, renderAttestationSalaire(employeeProfileId, lang), generatedBy);
     }
 
-    public GeneratedDocumentResponse generateAttestationSalairePdf(Long employeeProfileId,
-                                                                    Long requestId,
-                                                                    Long generatedBy,
-                                                                    String lang) {
+    private Rendered renderAttestationSalaire(Long employeeProfileId, String lang) {
         EmployeeDataDto emp    = loadEmployeeData(employeeProfileId);
         String          docRef = generateDocumentRef("RH-ATT-SAL", emp.getPaysId());
         String          verCode = generateVerificationCode();
@@ -255,7 +243,7 @@ public class PdfDocumentService {
             "Attestation de Salaire", emp.getPaysId(), employeeProfileId, lang,
             Map.of("document.ref", docRef, "document.verificationCode", verCode));
         if (dbPdf.isPresent()) {
-            return saveGeneratedDocument(requestId, "ATTESTATION_SALAIRE", dbPdf.get(), verCode, generatedBy,
+            return new Rendered("ATTESTATION_SALAIRE", dbPdf.get(), verCode,
                     emp.getFullName(), sharepointLocation, emp.getPaysId());
         }
 
@@ -275,21 +263,16 @@ public class PdfDocumentService {
         data.put("salaireNetAnnuel",           formatAmount(salaireNetAnnuel));
 
         byte[] bytes = pdfClient.generatePdf("attestation-salaire", data);
-        return saveGeneratedDocument(requestId, "ATTESTATION_SALAIRE", bytes, verCode, generatedBy,
+        return new Rendered("ATTESTATION_SALAIRE", bytes, verCode,
                 emp.getFullName(), sharepointLocation, emp.getPaysId());
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateAttestationNonBeneficePretPdf(Long employeeProfileId,
-                                                                            Long requestId,
-                                                                            Long generatedBy) {
-        return generateAttestationNonBeneficePretPdf(employeeProfileId, requestId, generatedBy, "fr");
+    public GeneratedDocumentResponse generateAttestationNonBeneficePretPdf(Long employeeProfileId, Long requestId,
+                                                          Long generatedBy, String lang) {
+        return save(requestId, renderAttestationNonBeneficePret(employeeProfileId, lang), generatedBy);
     }
 
-    public GeneratedDocumentResponse generateAttestationNonBeneficePretPdf(Long employeeProfileId,
-                                                                            Long requestId,
-                                                                            Long generatedBy,
-                                                                            String lang) {
+    private Rendered renderAttestationNonBeneficePret(Long employeeProfileId, String lang) {
         EmployeeDataDto emp    = loadEmployeeData(employeeProfileId);
         String          docRef = generateDocumentRef("RH-ATT-PRET", emp.getPaysId());
         String          verCode = generateVerificationCode();
@@ -300,7 +283,7 @@ public class PdfDocumentService {
             "Attestation de Non-Benefice de Pret", emp.getPaysId(), employeeProfileId, lang,
             Map.of("document.ref", docRef, "document.verificationCode", verCode));
         if (dbPdf.isPresent()) {
-            return saveGeneratedDocument(requestId, "ATTESTATION_NON_BENEFICE_PRET", dbPdf.get(), verCode, generatedBy,
+            return new Rendered("ATTESTATION_NON_BENEFICE_PRET", dbPdf.get(), verCode,
                     emp.getFullName(), sharepointLocation, emp.getPaysId());
         }
 
@@ -308,21 +291,16 @@ public class PdfDocumentService {
         Map<String, Object> data = buildCommonData(emp, dg, docRef, verCode);
 
         byte[] bytes = pdfClient.generatePdf("attestation-non-benefice-pret", data);
-        return saveGeneratedDocument(requestId, "ATTESTATION_NON_BENEFICE_PRET", bytes, verCode, generatedBy,
+        return new Rendered("ATTESTATION_NON_BENEFICE_PRET", bytes, verCode,
                 emp.getFullName(), sharepointLocation, emp.getPaysId());
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateAttestationTitularisationPdf(Long employeeProfileId,
-                                                                           Long requestId,
-                                                                           Long generatedBy) {
-        return generateAttestationTitularisationPdf(employeeProfileId, requestId, generatedBy, "fr");
+    public GeneratedDocumentResponse generateAttestationTitularisationPdf(Long employeeProfileId, Long requestId,
+                                                          Long generatedBy, String lang) {
+        return save(requestId, renderAttestationTitularisation(employeeProfileId, lang), generatedBy);
     }
 
-    public GeneratedDocumentResponse generateAttestationTitularisationPdf(Long employeeProfileId,
-                                                                           Long requestId,
-                                                                           Long generatedBy,
-                                                                           String lang) {
+    private Rendered renderAttestationTitularisation(Long employeeProfileId, String lang) {
         EmployeeDataDto emp = loadEmployeeData(employeeProfileId);
 
         if (emp.getContractType() == null || !"PERMANENT".equalsIgnoreCase(emp.getContractType())) {
@@ -339,7 +317,7 @@ public class PdfDocumentService {
             "Attestation de Titularisation", emp.getPaysId(), employeeProfileId, lang,
             Map.of("document.ref", docRef, "document.verificationCode", verCode));
         if (dbPdf.isPresent()) {
-            return saveGeneratedDocument(requestId, "ATTESTATION_TITULARISATION", dbPdf.get(), verCode, generatedBy,
+            return new Rendered("ATTESTATION_TITULARISATION", dbPdf.get(), verCode,
                     emp.getFullName(), sharepointLocation, emp.getPaysId());
         }
 
@@ -350,8 +328,78 @@ public class PdfDocumentService {
         data.put("titularisationDate", formatDateFr(titularisationDate));
 
         byte[] bytes = pdfClient.generatePdf("attestation-titularisation", data);
-        return saveGeneratedDocument(requestId, "ATTESTATION_TITULARISATION", bytes, verCode, generatedBy,
+        return new Rendered("ATTESTATION_TITULARISATION", bytes, verCode,
                 emp.getFullName(), sharepointLocation, emp.getPaysId());
+    }
+
+    /** A document ready to be saved, or only shown. */
+    private record Rendered(String docType, byte[] bytes, String verCode, String employeeName,
+                            String sharepointLocation, Long paysId) {}
+
+    private GeneratedDocumentResponse save(Long requestId, Rendered r, Long generatedBy) {
+        return saveGeneratedDocument(requestId, r.docType(), r.bytes(), r.verCode(), generatedBy,
+                r.employeeName(), r.sharepointLocation(), r.paysId());
+    }
+
+    // ── Documents of a self-service request (V167) ───────────────────────────
+
+    /** Request types the application can write itself → name of their template. */
+    private static final Map<String, String> REQUEST_TEMPLATES = Map.of(
+            "ATTESTATION_TRAVAIL",               "Attestation de Travail",
+            "ATTESTATION_SALAIRE",               "Attestation de Salaire",
+            "ATTESTATION_NON_BENEFICE_PRET",     "Attestation de Non-Benefice de Pret",
+            "ATTESTATION_TITULARISATION",        "Attestation de Titularisation",
+            "ATTESTATION_DOMICILIATION_SALAIRE", "Attestation de Domiciliation de Salaire");
+
+    public static boolean canGenerate(String typeCode) {
+        return typeCode != null && REQUEST_TEMPLATES.containsKey(typeCode);
+    }
+
+    /**
+     * Languages a request's document can really be written in. French always works (template or
+     * built-in model); English only with an active English template for the country — without one
+     * the generator falls back to French, so it must not be offered.
+     */
+    @Transactional(readOnly = true)
+    public List<String> requestLanguages(String typeCode, Long paysId) {
+        if (!canGenerate(typeCode)) return List.of();
+        return documentTemplateService.hasActive(REQUEST_TEMPLATES.get(typeCode), paysId, "en")
+                ? List.of("fr", "en") : List.of("fr");
+    }
+
+    public GeneratedDocumentResponse generateForRequest(String typeCode, Long employeeProfileId, Long requestId,
+                                                        Long generatedBy, String lang) {
+        return save(requestId, render(typeCode, employeeProfileId, lang), generatedBy);
+    }
+
+    /** The PDF as it would be generated — nothing is saved (its reference and code are not final). */
+    @Transactional(readOnly = true)
+    public byte[] previewForRequest(String typeCode, Long employeeProfileId, String lang) {
+        return render(typeCode, employeeProfileId, lang).bytes();
+    }
+
+    /** A PDF supplied by HR for a request, filed like a generated one (no verification code). */
+    public GeneratedDocumentResponse saveUploadedForRequest(String typeCode, Long employeeProfileId, Long requestId,
+                                                            Long uploadedBy, byte[] pdf) {
+        EmployeeDataDto emp = loadEmployeeData(employeeProfileId);
+        String location = canGenerate(typeCode)
+                ? documentTemplateService.getSharepointLocation(REQUEST_TEMPLATES.get(typeCode), emp.getPaysId()).orElse(null)
+                : null;
+        // The type code is typed by an administrator and becomes a folder name.
+        String docType = typeCode.replaceAll("[^A-Za-z0-9_-]", "_");
+        return saveGeneratedDocument(requestId, docType, pdf, null, uploadedBy, emp.getFullName(), location, emp.getPaysId());
+    }
+
+    private Rendered render(String typeCode, Long profileId, String lang) {
+        return switch (typeCode) {
+            case "ATTESTATION_TRAVAIL"               -> renderAttestationTravail(profileId, lang);
+            case "ATTESTATION_SALAIRE"               -> renderAttestationSalaire(profileId, lang);
+            case "ATTESTATION_NON_BENEFICE_PRET"     -> renderAttestationNonBeneficePret(profileId, lang);
+            case "ATTESTATION_TITULARISATION"        -> renderAttestationTitularisation(profileId, lang);
+            case "ATTESTATION_DOMICILIATION_SALAIRE" -> renderAttestationDomiciliationSalaire(profileId, lang);
+            default -> throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
+                    "Ce document n'est pas généré par l'application : joignez le PDF.");
+        };
     }
 
     public GeneratedDocumentResponse generateLettreInvitationPdf(Long employeeProfileId,
@@ -417,17 +465,12 @@ public class PdfDocumentService {
                 bytes, verCode, generatedBy, emp.getFullName(), sharepointLocation, emp.getPaysId());
     }
 
-    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
-    public GeneratedDocumentResponse generateAttestationDomiciliationSalairePdf(Long employeeProfileId,
-                                                                                 Long requestId,
-                                                                                 Long generatedBy) {
-        return generateAttestationDomiciliationSalairePdf(employeeProfileId, requestId, generatedBy, "fr");
+    public GeneratedDocumentResponse generateAttestationDomiciliationSalairePdf(Long employeeProfileId, Long requestId,
+                                                          Long generatedBy, String lang) {
+        return save(requestId, renderAttestationDomiciliationSalaire(employeeProfileId, lang), generatedBy);
     }
 
-    public GeneratedDocumentResponse generateAttestationDomiciliationSalairePdf(Long employeeProfileId,
-                                                                                 Long requestId,
-                                                                                 Long generatedBy,
-                                                                                 String lang) {
+    private Rendered renderAttestationDomiciliationSalaire(Long employeeProfileId, String lang) {
         EmployeeDataDto emp = loadEmployeeData(employeeProfileId);
 
         if (emp.getBankName() == null || emp.getRib() == null) {
@@ -445,7 +488,7 @@ public class PdfDocumentService {
             "Attestation de Domiciliation de Salaire", emp.getPaysId(), employeeProfileId, lang,
             Map.of("document.ref", docRef, "document.verificationCode", verCode));
         if (dbPdf.isPresent()) {
-            return saveGeneratedDocument(requestId, "ATTESTATION_DOMICILIATION_SALAIRE", dbPdf.get(), verCode, generatedBy,
+            return new Rendered("ATTESTATION_DOMICILIATION_SALAIRE", dbPdf.get(), verCode,
                     emp.getFullName(), sharepointLocation, emp.getPaysId());
         }
 
@@ -458,7 +501,7 @@ public class PdfDocumentService {
         data.put("iban",     emp.getIban() != null ? emp.getIban() : "--");
 
         byte[] bytes = pdfClient.generatePdf("attestation-domiciliation-salaire", data);
-        return saveGeneratedDocument(requestId, "ATTESTATION_DOMICILIATION_SALAIRE", bytes, verCode, generatedBy,
+        return new Rendered("ATTESTATION_DOMICILIATION_SALAIRE", bytes, verCode,
                 emp.getFullName(), sharepointLocation, emp.getPaysId());
     }
 
@@ -700,10 +743,18 @@ public class PdfDocumentService {
     @Transactional(readOnly = true)
     public Optional<GeneratedDocumentResponse> findByRequest(Long requestId) {
         List<GeneratedDocumentResponse> rows = jdbc.query(
-                "SELECT * FROM generated_documents WHERE employee_request_id = ?",
+                "SELECT * FROM generated_documents WHERE employee_request_id = ? ORDER BY generated_at DESC, id DESC",
                 (rs, rowNum) -> mapDoc(rs),
                 requestId);
         return rows.stream().findFirst();
+    }
+
+    /** The request a document belongs to; null when it has none or does not exist. */
+    @Transactional(readOnly = true)
+    public Long requestOf(Long documentId) {
+        return jdbc.query("SELECT employee_request_id FROM generated_documents WHERE id = ?",
+                (rs, i) -> rs.getObject(1) == null ? null : rs.getLong(1), documentId)
+                .stream().filter(java.util.Objects::nonNull).findFirst().orElse(null);
     }
 
     @Transactional(readOnly = true)

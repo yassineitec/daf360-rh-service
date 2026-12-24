@@ -124,6 +124,12 @@ public class RecruitmentDemandService {
                     "Vous ne pouvez pas valider ou refuser votre propre demande de recrutement.");
         }
 
+        String comment = request.getComment() == null || request.getComment().isBlank()
+                ? null : request.getComment().trim();
+        if (!request.getApproved() && comment == null) {
+            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Le motif du refus est obligatoire.");
+        }
+
         String before = "statut=" + demand.getStatut();
         RecruitmentDemandStatus newStatut = request.getApproved()
                 ? RecruitmentDemandStatus.APPROUVEE
@@ -132,11 +138,11 @@ public class RecruitmentDemandService {
         demand.setStatut(newStatut);
         demand.setReviewedByUserId(actorUserId);
         demand.setReviewedAt(OffsetDateTime.now());
-        demand.setReviewComment(request.getComment());
+        demand.setReviewComment(comment);
         demand.setUpdatedAt(OffsetDateTime.now());
         demand = demandRepo.save(demand);
 
-        auditService.log(actorUserId.toString(), "REVIEW", "RECRUITMENT_DEMAND", demand.getId(),
+        auditService.logInTransaction(actorUserId.toString(), "REVIEW", "RECRUITMENT_DEMAND", demand.getId(),
                 before, "statut=" + newStatut);
 
         // Both outcomes are a validation step: the requester and HR must hear about a refusal
