@@ -277,6 +277,10 @@ public final class PermissionCatalog {
     public static final String PAYROLL_MANAGE_EMPLOYEE_CONFIG      = "PAYROLL_MANAGE_EMPLOYEE_CONFIG";
     /** Salary advances (payroll V25): payout, monthly deductions, follow-up, per-country rules. */
     public static final String PAYROLL_MANAGE_SALARY_ADVANCES      = "PAYROLL_MANAGE_SALARY_ADVANCES";
+    /** Monthly payroll closing (payroll V46): close a month, set the closing calendar. */
+    public static final String PAYROLL_CLOSE_PERIOD                = "PAYROLL_CLOSE_PERIOD";
+    /** Reopen a closed payroll month — reason required, kept in history. */
+    public static final String PAYROLL_REOPEN_PERIOD               = "PAYROLL_REOPEN_PERIOD";
 
     // ── Groups for catalog API ────────────────────────────────────────────────
     public record PermGroup(String label, List<String> codes) {}
@@ -332,7 +336,8 @@ public final class PermissionCatalog {
             PAYROLL_RUN_ENGINE, PAYROLL_VIEW_RESULTS,
             PAYROLL_MANAGE_RUBRIQUES, PAYROLL_MANAGE_COUNTRIES,
             PAYROLL_VIEW_EMPLOYEE_CONFIG, PAYROLL_MANAGE_EMPLOYEE_CONFIG,
-            PAYROLL_MANAGE_SALARY_ADVANCES
+            PAYROLL_MANAGE_SALARY_ADVANCES,
+            PAYROLL_CLOSE_PERIOD, PAYROLL_REOPEN_PERIOD
         ))
     );
 
