@@ -5,10 +5,12 @@ import com.daf360.rh.domain.EmployeeRequest;
 import com.daf360.rh.domain.RequestApproval;
 import com.daf360.rh.domain.RequestTypeCatalog;
 import com.daf360.rh.domain.enums.RequestAction;
+import com.daf360.rh.domain.enums.RequestCategory;
 import com.daf360.rh.domain.enums.RequestStatus;
 import com.daf360.rh.dto.requests.*;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.notification.NotificationEntityType;
 import com.daf360.rh.notification.NotificationRoutingService;
 import com.daf360.rh.notification.RoutingContext;
 import com.daf360.rh.repository.*;
@@ -127,14 +129,30 @@ public class EmployeeRequestService {
         EmployeeRequest saved = requestRepo.save(request);
 
         // Notify HR manager
-        notificationService.sendToHrManager(
+        afterCommit(() -> notificationService.sendToHrManager(
                 "Nouvelle demande #" + saved.getId(),
                 "Demande " + type.getDisplayNameFr() + " soumise par profileId=" + profileId
-                + "\nSLA: " + type.getDefaultSlaDays() + " jour(s)");
+                + "\nSLA: " + type.getDefaultSlaDays() + " jour(s)"));
+        notifyHr("REQUEST_SUBMITTED", saved, type, me, null, Map.of());
+        warnFrequentBankRequests(saved, type, me, now);
 
         auditService.logInTransaction(actorId(auth), "SUBMIT_REQUEST", "EmployeeRequest", saved.getId(),
                 null, type.getTypeCode());
         return toDetail(saved, type, auth);
+    }
+
+    /** More than two bank requests in 30 days: whoever gives the second approval should know. */
+    private void warnFrequentBankRequests(EmployeeRequest request, RequestTypeCatalog type, Long me, OffsetDateTime now) {
+        if (type.getCategory() != RequestCategory.BANK_DETAILS) return;
+        long count = requestRepo.countBankDetailRequestsSince(request.getEmployeeProfileId(), now.minusDays(30));
+        if (count <= 2) return;
+        notifyHr("REQUEST_BANK_FREQUENCY", request, type, me, null, Map.of("count", String.valueOf(count)));
+        String msg = "ALERTE — profileId=" + request.getEmployeeProfileId()
+                + " a soumis " + count + " demandes BANK_DETAILS ces 30 derniers jours.";
+        afterCommit(() -> {
+            notificationService.sendToHrManager("⚠ Fréquence BANK_DETAILS élevée", msg);
+            notificationService.sendToFinance("⚠ Contrôle BANK_DETAILS requis", msg);
+        });
     }
 
     /** The employee's new values, checked; those identical to the profile are left out. */
@@ -168,15 +186,22 @@ public class EmployeeRequestService {
         if (request.getStatus() != RequestStatus.SUBMITTED && request.getStatus() != RequestStatus.IN_REVIEW) {
             throw wrongStatus(request);
         }
-        assignTo(request, callerUserId(auth), auth);
-        return toDetail(requestRepo.save(request), findTypeOrThrow(request.getRequestTypeId()), auth);
+        RequestTypeCatalog type = findTypeOrThrow(request.getRequestTypeId());
+        boolean first = request.getStatus() == RequestStatus.SUBMITTED;
+        Long replaced = assignTo(request, callerUserId(auth), auth);
+        EmployeeRequest saved = requestRepo.save(request);
+        if (first) notifyTakenInCharge(saved, type, auth);
+        notifyReplaced(saved, type, replaced, auth);
+        return toDetail(saved, type, auth);
     }
 
-    private void assignTo(EmployeeRequest request, Long officer, Authentication auth) {
+    /** Returns the colleague the request was taken from, null when there was none. */
+    private Long assignTo(EmployeeRequest request, Long officer, Authentication auth) {
         Long previous = request.getAssignedOfficerId();
-        if (request.getStatus() == RequestStatus.IN_REVIEW && officer.equals(previous)) return;
+        if (request.getStatus() == RequestStatus.IN_REVIEW && officer.equals(previous)) return null;
         OffsetDateTime now = OffsetDateTime.now(PARIS);
-        if (request.getStatus() == RequestStatus.IN_REVIEW && previous != null) {
+        boolean takenOver = request.getStatus() == RequestStatus.IN_REVIEW && previous != null;
+        if (takenOver) {
             auditService.logInTransaction(actorId(auth), "TAKE_OVER_REQUEST", "EmployeeRequest", request.getId(),
                     previous.toString(), officer.toString());
         } else {
@@ -187,6 +212,7 @@ public class EmployeeRequestService {
         request.setAssignedOfficerId(officer);
         request.setTakenInChargeAt(now);
         request.setUpdatedAt(now);
+        return takenOver ? previous : null;
     }
 
     // ── Process ───────────────────────────────────────────────────────────────
@@ -220,7 +246,8 @@ public class EmployeeRequestService {
             throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION, "Un refus ne porte pas de document.");
         }
 
-        if (!second) assignTo(request, officer, auth);
+        boolean first = request.getStatus() == RequestStatus.SUBMITTED;
+        Long replaced = second ? null : assignTo(request, officer, auth);
         String before = request.getStatus().name();
         boolean toSecond = approved && !second && RequestTypeRules.needsSecondApproval(type);
 
@@ -246,14 +273,20 @@ public class EmployeeRequestService {
         auditService.logInTransaction(actorId(auth), "PROCESS_REQUEST_" + (approved ? "APPROVED" : "REJECTED"),
                 "EmployeeRequest", requestId, before, saved.getStatus().name());
 
+        notifyReplaced(saved, type, replaced, auth);
         if (toSecond) {
-            notificationService.sendToFinance(
+            // Still open, and the employee can no longer cancel it: same news as « Prendre en charge ».
+            if (first) notifyTakenInCharge(saved, type, auth);
+            notifyHr("REQUEST_SECOND_APPROVAL", saved, type, officer, null, Map.of("officer", nameOf(officer)));
+            afterCommit(() -> notificationService.sendToFinance(
                     "Validation L2 requise — demande #" + requestId,
                     "La demande " + type.getDisplayNameFr() + " de profileId="
-                    + request.getEmployeeProfileId() + " nécessite votre validation.");
+                    + request.getEmployeeProfileId() + " nécessite votre validation."));
         } else {
             if (!approved) deletePendingPhotoOnCommit(request);   // a refused photo is not kept
-            notifyRequester(request, type, approved ? "REQUEST_APPROVED" : "REQUEST_REJECTED", comment);
+            notifyRequester(saved, type, approved ? "REQUEST_APPROVED" : "REQUEST_REJECTED", Map.of(
+                    "comment", comment == null ? "" : comment,
+                    "answer", comment == null ? "" : "Réponse : " + comment));
         }
         return toDetail(saved, type, auth);
     }
@@ -458,21 +491,68 @@ public class EmployeeRequestService {
         return r.getStatus() == RequestStatus.APPROVED || !isRequester(r, auth);
     }
 
-    private void notifyRequester(EmployeeRequest request, RequestTypeCatalog type, String event, String comment) {
-        EmployeeProfile requester = profileRepo.findById(request.getEmployeeProfileId()).orElse(null);
-        if (requester == null || requester.getUserId() == null) return;
-        try {
-            notificationRoutingService.resolveAndDispatch(RoutingContext.builder()
-                    .eventCode(event)
-                    .subjectUserId(requester.getUserId())
-                    .paysId(requester.getPaysId())
-                    .templateVars(Map.of(
-                            "requestType", type.getDisplayNameFr(),
-                            "comment", comment != null ? comment : ""))
-                    .build());
-        } catch (Exception e) {
-            log.warn("{} notification failed for userId={}: {}", event, requester.getUserId(), e.getMessage());
+    // ── Notifications (rules, recipients and texts: Administration › Notifications) ──
+
+    private void notifyTakenInCharge(EmployeeRequest request, RequestTypeCatalog type, Authentication auth) {
+        notifyRequester(request, type, "REQUEST_TAKEN_IN_CHARGE", Map.of("officer", nameOf(callerUserId(auth))));
+    }
+
+    private void notifyReplaced(EmployeeRequest request, RequestTypeCatalog type, Long replaced, Authentication auth) {
+        if (replaced == null) return;
+        Long officer = callerUserId(auth);
+        notifyHr("REQUEST_TAKEN_OVER", request, type, officer, replaced, Map.of("officer", nameOf(officer)));
+    }
+
+    /** To the employee: opens the request in their Self-Service, /rh/requests is closed to them. */
+    private void notifyRequester(EmployeeRequest request, RequestTypeCatalog type, String event, Map<String, String> vars) {
+        dispatch(event, request, type, null, requesterOf(request), null,
+                "/home/self-service?tab=my-requests&request=" + request.getId(), vars);
+    }
+
+    /** To HR: opens /rh/requests/{id}. Never sent to the employee the request belongs to. */
+    private void notifyHr(String event, EmployeeRequest request, RequestTypeCatalog type, Long actor, Long subject,
+                        Map<String, String> vars) {
+        dispatch(event, request, type, actor, subject, requesterOf(request), null, vars);
+    }
+
+    /** Sent once the step is saved: a step that fails announces nothing. */
+    private void dispatch(String event, EmployeeRequest request, RequestTypeCatalog type, Long actor, Long subject,
+                          Long excluded, String link, Map<String, String> vars) {
+        Map<String, String> all = new HashMap<>(vars);
+        all.put("requestType", type.getDisplayNameFr());
+        all.put("requestId", String.valueOf(request.getId()));
+        String employee = resolveEmployeeName(request.getEmployeeProfileId());
+        all.put("employee", employee == null ? "Un collaborateur" : employee);
+        notificationRoutingService.dispatchAfterCommit(RoutingContext.builder()
+                .eventCode(event)
+                .paysId(request.getPaysId())
+                .actorUserId(actor)
+                .subjectUserId(subject)
+                .excludedUserId(excluded)
+                .entityType(NotificationEntityType.REQUEST)
+                .entityId(request.getId())
+                .link(link)
+                .templateVars(all)
+                .build());
+    }
+
+    private Long requesterOf(EmployeeRequest request) {
+        return profileRepo.findById(request.getEmployeeProfileId()).map(EmployeeProfile::getUserId).orElse(null);
+    }
+
+    private String nameOf(Long userId) {
+        String name = resolveOfficerName(userId);
+        return name == null ? "Un responsable RH" : name;
+    }
+
+    private static void afterCommit(Runnable action) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            action.run();
+            return;
         }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() { action.run(); }
+        });
     }
 
     // ── Who may decide ────────────────────────────────────────────────────────

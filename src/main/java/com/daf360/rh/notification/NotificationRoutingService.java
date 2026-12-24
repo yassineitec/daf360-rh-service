@@ -229,6 +229,7 @@ public class NotificationRoutingService {
             if (ctx.getActorUserId() != null) {
                 recipientIds.remove(ctx.getActorUserId());   // remove(Object), not remove(int)
             }
+            if (ctx.getExcludedUserId() != null) recipientIds.remove(ctx.getExcludedUserId());
             inappWritten = inAppNotifier.notifyUsers(
                 recipientIds, module, resolvedTitle, resolvedBody, target);
             log.debug("Dispatched in-app notifications for event={} to {}/{} recipients",
@@ -246,7 +247,8 @@ public class NotificationRoutingService {
         if (Boolean.TRUE.equals(rule.getSendEmail())
                 && Boolean.TRUE.equals(rule.getEventType().getSupportsEmail())) {
 
-            EmailAddresses addresses = withoutActor(resolveEmailRecipients(rule, ctx), ctx);
+            EmailAddresses addresses = without(without(resolveEmailRecipients(rule, ctx), ctx.getActorUserId()),
+                ctx.getExcludedUserId());
 
             if (!addresses.to.isEmpty()) {
                 try {
@@ -277,12 +279,12 @@ public class NotificationRoutingService {
     private static final String ACTOR_EMAIL_SQL =
         "SELECT COALESCE(u.username, u.email) FROM [dbo].[Users] u WHERE u.id = ?";
 
-    /** Drops the actor's own address from every field — the e-mail twin of the in-app exclusion. */
-    private EmailAddresses withoutActor(EmailAddresses a, RoutingContext ctx) {
-        if (ctx.getActorUserId() == null) return a;
+    /** Drops one user's address from every field — the e-mail twin of the in-app exclusions. */
+    private EmailAddresses without(EmailAddresses a, Long userId) {
+        if (userId == null) return a;
         List<String> mine;
         try {
-            mine = jdbc.queryForList(ACTOR_EMAIL_SQL, String.class, ctx.getActorUserId());
+            mine = jdbc.queryForList(ACTOR_EMAIL_SQL, String.class, userId);
         } catch (Exception ex) {
             return a;
         }

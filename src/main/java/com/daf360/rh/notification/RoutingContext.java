@@ -44,6 +44,12 @@ public class RoutingContext {
     private final Long actorUserId;
 
     /**
+     * Someone else to leave out: an employee whose own request awaits a decision, and who also
+     * holds the code of the desk that decides. They may not act on it, so they are not asked to.
+     */
+    private final Long excludedUserId;
+
+    /**
      * Template variable substitutions.
      * Keys are placeholder names without braces: "candidateName", "ms365Email", etc.
      * Values are the resolved strings to substitute.

@@ -14,7 +14,9 @@ import com.daf360.rh.dto.requests.RequestResponseDto;
 import com.daf360.rh.dto.requests.RequestSubmitDto;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.notification.NotificationEntityType;
 import com.daf360.rh.notification.NotificationRoutingService;
+import com.daf360.rh.notification.RoutingContext;
 import com.daf360.rh.repository.*;
 import com.daf360.rh.security.PaysScopeContext;
 import com.daf360.rh.security.ProfileAccess;
@@ -279,7 +281,8 @@ class EmployeeRequestServiceTest {
         assertThat(out.getDecisionComment()).isEqualTo("Justificatif manquant");
         assertThat(profile.getPersonalPhone()).isEqualTo("20 111 111");
         assertThat(approvals).extracting(RequestApproval::getApproverId).containsExactly(200L);   // token, not 999
-        verify(routingService).resolveAndDispatch(any());
+        verify(routingService).dispatchAfterCommit(argThat(c -> "REQUEST_REJECTED".equals(c.getEventCode())
+                && "Justificatif manquant".equals(c.getTemplateVars().get("comment"))));
     }
 
     // ── Accept: profile fields ────────────────────────────────────────────────
@@ -470,5 +473,81 @@ class EmployeeRequestServiceTest {
         RequestResponseDto out = service.getById(REQUEST_ID, HR);
         assertThat(out.getDecisionComment()).isEqualTo("message du salarié");
         assertThat(out.getEmployeeMessage()).isNull();
+    }
+
+    // ── Notifications ─────────────────────────────────────────────────────────
+
+    /** Everything sent so far, in order; every one goes out after the commit. */
+    private List<RoutingContext> sent() {
+        ArgumentCaptor<RoutingContext> c = ArgumentCaptor.forClass(RoutingContext.class);
+        verify(routingService, atLeast(0)).dispatchAfterCommit(c.capture());
+        verifyNoMoreInteractions(routingService);
+        return c.getAllValues();
+    }
+
+    private static final String MY_REQUEST = "/home/self-service?tab=my-requests&request=" + REQUEST_ID;
+
+    @Test
+    void submit_tellsTheDesk_notTheAuthor() {
+        phoneType();
+        service.submitRequest(PROFILE_ID, submission(Map.of("personalPhone", "20 222 222")), EMPLOYEE);
+
+        assertThat(sent()).singleElement().satisfies(c -> {
+            assertThat(c.getEventCode()).isEqualTo("REQUEST_SUBMITTED");
+            assertThat(c.getPaysId()).isEqualTo(1L);
+            assertThat(c.getActorUserId()).isEqualTo(100L);
+            assertThat(c.getEntityType()).isEqualTo(NotificationEntityType.REQUEST);
+            assertThat(c.getLink()).isNull();
+        });
+    }
+
+    @Test
+    void takeCharge_tellsTheEmployee_takingOverTellsTheColleague() {
+        phoneType();
+        request(RequestStatus.SUBMITTED, asked("personalPhone", "20 111 111", "20 222 222"));
+        service.takeCharge(REQUEST_ID, HR);
+        service.takeCharge(REQUEST_ID, HR);     // nothing new: nobody told twice
+        service.takeCharge(REQUEST_ID, HR_2);
+
+        assertThat(sent()).extracting(RoutingContext::getEventCode, RoutingContext::getSubjectUserId, RoutingContext::getLink)
+                .containsExactly(tuple("REQUEST_TAKEN_IN_CHARGE", 100L, MY_REQUEST),
+                                 tuple("REQUEST_TAKEN_OVER", 200L, null));
+    }
+
+    @Test
+    void decision_tellsTheEmployeeOnce_withTheAnswer() {
+        phoneType();
+        request(RequestStatus.SUBMITTED, asked("personalPhone", "20 111 111", "20 222 222"));
+        service.processRequest(REQUEST_ID, accept("C'est fait"), null, HR);
+
+        assertThat(sent()).singleElement().satisfies(c -> {
+            assertThat(c.getEventCode()).isEqualTo("REQUEST_APPROVED");
+            assertThat(c.getSubjectUserId()).isEqualTo(100L);
+            assertThat(c.getLink()).isEqualTo(MY_REQUEST);
+            assertThat(c.getTemplateVars()).containsEntry("answer", "Réponse : C'est fait");
+        });
+    }
+
+    @Test
+    void bankFirstApproval_tellsTheSecondApprovers_andTheEmployee() {
+        bankType();
+        request(RequestStatus.SUBMITTED, asked("iban", "TN5900000000000000001111", "TN5900000000000000002222"));
+        service.processRequest(REQUEST_ID, accept((String) null), null, HR_BANK);
+
+        assertThat(sent()).extracting(RoutingContext::getEventCode, RoutingContext::getActorUserId,
+                        RoutingContext::getSubjectUserId, RoutingContext::getExcludedUserId)
+                .containsExactly(tuple("REQUEST_TAKEN_IN_CHARGE", null, 100L, null),
+                                 tuple("REQUEST_SECOND_APPROVAL", 200L, null, 100L));
+    }
+
+    @Test
+    void thirdBankRequestInAMonth_isReported() {
+        bankType();
+        when(requestRepo.countBankDetailRequestsSince(eq(PROFILE_ID), any())).thenReturn(2L, 3L);
+        service.submitRequest(PROFILE_ID, submission(Map.of("iban", "TN5900000000000000002222")), EMPLOYEE);
+        service.submitRequest(PROFILE_ID, submission(Map.of("iban", "TN5900000000000000003333")), EMPLOYEE);
+
+        assertThat(sent()).extracting(RoutingContext::getEventCode)
+                .containsExactly("REQUEST_SUBMITTED", "REQUEST_SUBMITTED", "REQUEST_BANK_FREQUENCY");
     }
 }
