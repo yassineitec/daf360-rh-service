@@ -28,6 +28,13 @@ import java.util.stream.Collectors;
 public class JwtAuthFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
+    private final AccountStatusCache accountStatus;
+
+    private static Long numericSubject(String subject) {
+        if (subject == null) return null;
+        try { return Long.valueOf(subject); }
+        catch (NumberFormatException e) { return null; }
+    }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request,
@@ -84,6 +91,19 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         try {
             if (jwtService.isTokenValid(token)) {
                 Claims claims = jwtService.parseToken(token);
+
+                // Compte archivé (Administration › Utilisateurs) : refusé même avec un jeton
+                // encore valide, sinon l'archivage n'agirait qu'à l'expiration du jeton (1 h).
+                // Seul un sujet numérique est un compte du registre — un jeton de service passe.
+                Long subjectId = numericSubject(claims.getSubject());
+                if (subjectId != null && !accountStatus.isActive(subjectId)) {
+                    log.info("JWT refused for archived account {} on {}", subjectId, request.getRequestURI());
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json");
+                    response.getWriter().write(
+                        "{\"error\":\"ACCOUNT_ARCHIVED\",\"message\":\"Ce compte est archivé.\"}");
+                    return;
+                }
 
                 // Extract fine-grained permission codes from the `permissions` claim.
                 // These are plain authority strings (e.g. "HR_CREATE_PROFILE") — no ROLE_ prefix.

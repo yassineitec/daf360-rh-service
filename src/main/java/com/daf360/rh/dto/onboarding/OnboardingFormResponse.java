@@ -123,6 +123,8 @@ public class OnboardingFormResponse {
 
     // Meta
     private CandidateStatus candidateStatus;
+    /** Set only when the candidate is HIRED: the employee profile already created. */
+    private Long employeeProfileId;
     private boolean hasDraft;
     private OffsetDateTime draftSavedAt;
 }

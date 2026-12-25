@@ -86,6 +86,21 @@ public class AdminUserController {
     }
 
     /**
+     * PATCH /api/hr/admin/users/{id}/active
+     * Body: { "active": false }  → archive ; { "active": true } → unarchive
+     *
+     * Reversible: an archived account can no longer sign in, refresh its session or call
+     * rh-service, and its HR file stays untouched. Returns the updated row.
+     */
+    @PatchMapping("/{id}/active")
+    @PreAuthorize("hasPermission(null, 'UPDATE_USER')")
+    public ResponseEntity<AdminUserService.AdminUserRow> setActive(@PathVariable Long id,
+                                                                  @RequestBody Map<String, Boolean> body,
+                                                                  Authentication auth) {
+        return ResponseEntity.ok(service.setActive(id, body.get("active"), actorId(auth)));
+    }
+
+    /**
      * POST /api/hr/admin/users/propagate
      *
      * Pousse l'etat courant des comptes vers finance et la paie sans attendre leur pull de
