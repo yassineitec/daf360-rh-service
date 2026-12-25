@@ -92,6 +92,8 @@ public class LeaveRequestService {
     private final HalfDayCutoffService halfDays;
     /** Row rules: who may read a request, and the country perimeter of the HR overrides. */
     private final LeaveAccessGuard access;
+    /** Refuses writes on a payroll month past its input deadline or closed (payroll closure step 2). */
+    private final com.daf360.rh.payrolllock.PayrollInputGuard payrollGuard;
 
     // ═══ The request form ════════════════════════════════════════════════════
 
@@ -177,6 +179,13 @@ public class LeaveRequestService {
         }
 
         Long paysId = paysOf(collaborateurId);
+
+        // A régularisation records leave already taken: it changes that payroll month's inputs,
+        // so it is refused once the month is locked. The employee's own request (EN_ATTENTE)
+        // is not — it changes nothing until it is decided.
+        if (settle) {
+            payrollGuard.requireOpen(paysId, from, to);
+        }
 
         // Rule 2 — enforced, not merely displayed.
         if (repository.countOverlapping(collaborateurId, from, to, null) > 0) {
@@ -290,6 +299,13 @@ public class LeaveRequestService {
         LocalDate to   = dto.getCategory().isRange() && dto.getDateFin() != null
                 ? dto.getDateFin()
                 : dto.getDateDebut();
+
+        // A decided request (or an HR edit) moves payroll inputs on BOTH the old and the new
+        // dates — either month may be locked. Checked before any balance moves.
+        if (existing.getEtatDemande() == DemandeEtat.VALIDE || canSettle) {
+            payrollGuard.requireOpen(existing.getPaysId(), existing.getDateDebut(), existing.getDateFin());
+            payrollGuard.requireOpen(existing.getPaysId(), from, to);
+        }
 
         if (repository.countOverlapping(existing.getCollaborateurId(), from, to, id) > 0) {
             throw new AppException(ErrorCode.LEAVE_OVERLAP);
@@ -413,6 +429,8 @@ public class LeaveRequestService {
         }
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
+            // Before the debit: an approval on a locked payroll month must move nothing.
+            payrollGuard.requireOpen(request.getPaysId(), request.getDateDebut(), request.getDateFin());
             debit(request.getCollaborateurId(), requireType(request.getType()), request.getTotalJours());
             request.setEtatDemande(DemandeEtat.VALIDE);
             request.setMotifRefus(null);
@@ -481,6 +499,7 @@ public class LeaveRequestService {
 
         int approved = 0;
         List<BulkApproveResultDto.Failure> failures = new ArrayList<>();
+        List<BulkApproveResultDto.Skipped> skipped = new ArrayList<>();
 
         LeaveDecisionRequest yes = new LeaveDecisionRequest();
         yes.setApproved(Boolean.TRUE);
@@ -490,13 +509,19 @@ public class LeaveRequestService {
                 decide(id, yes, managerId, canSettle);
                 approved++;
             } catch (AppException e) {
-                failures.add(new BulkApproveResultDto.Failure(id, nameOf(collaborateurOf(id)), e.getMessage()));
+                // A request on a locked payroll month is left pending, not failed: it is
+                // reported apart so the manager knows it needs a dérogation or a reopening.
+                if (e.getErrorCode() == ErrorCode.PAYROLL_INPUT_LOCKED) {
+                    skipped.add(new BulkApproveResultDto.Skipped(id, nameOf(collaborateurOf(id)), e.getMessage()));
+                } else {
+                    failures.add(new BulkApproveResultDto.Failure(id, nameOf(collaborateurOf(id)), e.getMessage()));
+                }
             }
         }
-        log.info("Bulk approve by {}: {} approved, {} failed of {} targeted ({})",
-                managerId, approved, failures.size(), ids.size(),
+        log.info("Bulk approve by {}: {} approved, {} failed, {} skipped (payroll locked) of {} targeted ({})",
+                managerId, approved, failures.size(), skipped.size(), ids.size(),
                 selectedIds == null || selectedIds.isEmpty() ? "whole filtered queue" : "explicit selection");
-        return new BulkApproveResultDto(approved, failures.size(), failures);
+        return new BulkApproveResultDto(approved, failures.size(), failures, skipped.size(), skipped);
     }
 
     /**
@@ -531,6 +556,8 @@ public class LeaveRequestService {
         DemandeEtat historyFrom = request.getEtatDemande();
 
         if (request.getEtatDemande() == DemandeEtat.VALIDE) {
+            // Cancelling an approved congé changes the payroll inputs of its month.
+            payrollGuard.requireOpen(request.getPaysId(), request.getDateDebut(), request.getDateFin());
             refund(request.getCollaborateurId(), requireType(request.getType()), request.getTotalJours());
         }
         request.setEtatDemande(DemandeEtat.ARCHIVE);
@@ -623,6 +650,10 @@ public class LeaveRequestService {
             throw new AppException(ErrorCode.INVALID_TRANSITION,
                     "Seul un congé validé peut être modifié.");
         }
+
+        // Old AND new dates: moving a congé changes the inputs of both payroll months.
+        payrollGuard.requireOpen(request.getPaysId(), request.getDateDebut(), request.getDateFin());
+        payrollGuard.requireOpen(request.getPaysId(), newFrom, newTo);
 
         Map<String, String> historyBefore = historyRecorder.snapshot(request);
         AbsenceType type = requireType(request.getType());

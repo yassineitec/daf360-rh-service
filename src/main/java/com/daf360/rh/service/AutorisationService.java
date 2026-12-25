@@ -63,6 +63,8 @@ public class AutorisationService {
     private final NotificationRoutingService routing;
     /** Country perimeter of the SETTLE_LEAVES / DELETE_LEAVE overrides (review RH-039 / RH-042). */
     private final LeaveAccessGuard access;
+    /** Refuses writes on a payroll month past its input deadline or closed (payroll closure step 2). */
+    private final com.daf360.rh.payrolllock.PayrollInputGuard payrollGuard;
 
     /** The per-entity rules, as V114 stores them on dbo.pays. Null = no limit. */
     public record Rules(Integer dailyCapMinutes, Integer monthlyCapMinutes, Integer maxPerDay,
@@ -87,6 +89,11 @@ public class AutorisationService {
     private Autorisation createFor(AutorisationCreate dto, Long collaborateurId, Long actorId,
                                    boolean settle) {
         Long paysId = paysOf(collaborateurId);
+        // A régularisation is created VALIDE: it changes that payroll month's inputs. The
+        // employee's own request (EN_ATTENTE) changes nothing until it is decided.
+        if (settle) {
+            payrollGuard.requireOpen(paysId, dto.getDateAutorisation(), dto.getDateAutorisation());
+        }
         int minutes = durationOf(dto);
         Rules rules = rulesFor(paysId);
 
@@ -146,6 +153,12 @@ public class AutorisationService {
             access.requireInScope(access.paysOf(existing.getPaysId(), existing.getCollaborateurId()));
         }
 
+        // A decided autorisation (or an HR edit) moves payroll inputs on the old AND the new day.
+        if (existing.getEtatDemande() == DemandeEtat.VALIDE || canSettle) {
+            payrollGuard.requireOpen(existing.getPaysId(), existing.getDateAutorisation(), existing.getDateAutorisation());
+            payrollGuard.requireOpen(existing.getPaysId(), dto.getDateAutorisation(), dto.getDateAutorisation());
+        }
+
         int minutes = durationOf(dto);
         // Excluding this row from its own quota check — without it an edit always collides
         // with itself and nothing can ever be moved by five minutes.
@@ -183,6 +196,7 @@ public class AutorisationService {
         }
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
+            payrollGuard.requireOpen(a.getPaysId(), a.getDateAutorisation(), a.getDateAutorisation());
             // Re-checked at approval, not only at submission: the quota may have been filled
             // by another request approved in between, and this is the moment it is spent.
             assertFitsOnApproval(a);
@@ -250,6 +264,10 @@ public class AutorisationService {
         // DELETE_LEAVE acts inside the caller's countries only (review RH-042).
         access.requireInScope(access.paysOf(a.getPaysId(), a.getCollaborateurId()));
         DemandeEtat before = a.getEtatDemande();
+        // Cancelling an approved autorisation changes the payroll inputs of its month.
+        if (before == DemandeEtat.VALIDE) {
+            payrollGuard.requireOpen(a.getPaysId(), a.getDateAutorisation(), a.getDateAutorisation());
+        }
         a.setEtatDemande(DemandeEtat.ARCHIVE);
         a.setDecidedBy(actorId);
         Autorisation saved = repository.save(a);
