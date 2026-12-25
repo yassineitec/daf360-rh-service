@@ -96,7 +96,8 @@ public class InternalSalaryAdvanceController {
 
     /**
      * Dispatches one notification from another service through the routing engine — the
-     * salary-advance events (payroll-service) and the TIMESHEET_* events (timesheet app, V131).
+     * salary-advance events (payroll-service), the payroll closing events PAYROLL_PERIOD_* /
+     * PAYROLL_CLOSING_* (payroll-service) and the TIMESHEET_* events (timesheet app, V131).
      * Fire-and-forget on this side too: the engine is async and never throws, so the caller's
      * own transaction is never at the mercy of a mail server.
      */
@@ -107,10 +108,14 @@ public class InternalSalaryAdvanceController {
         requireInternalKey(key);
         String code = req.eventCode();
         NotificationEntityType kind;
-        // Only these two families: this endpoint must not become a way for any holder of the
+        // Only these families: this endpoint must not become a way for any holder of the
         // key to notify anyone about anything.
         if (code != null && code.startsWith("SALARY_ADVANCE_")) {
             kind = NotificationEntityType.SALARY_ADVANCE;
+        } else if (code != null && (code.startsWith("PAYROLL_PERIOD_") || code.startsWith("PAYROLL_CLOSING_"))) {
+            // Payroll closing reminders and the auto-close notice (payroll closure step 3).
+            // The kind is fixed here, never taken from the request.
+            kind = NotificationEntityType.PAYROLL_PERIOD;
         } else if (code != null && code.startsWith("TIMESHEET_")) {
             // The timesheet names the list to open; anything but its own kinds is refused, so
             // it cannot point an alert at an RH record.

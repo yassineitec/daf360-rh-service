@@ -47,6 +47,12 @@ public enum NotificationEntityType {
     MISSION,
     /** Stage (V157) — réunions de suivi : le lien explicite (Self-Service de l'encadrant ou dossier RH) prime. */
     INTERNSHIP,
+    /**
+     * A payroll month of one country (payroll closure step 3) — closing reminders and the
+     * auto-close notice, sent by payroll-service. The id is the payroll_period_closures row in
+     * DAF360_PAYROLL; the page to open is payroll's « Clôture de paie ».
+     */
+    PAYROLL_PERIOD,
 
     // ── Timesheet (V131) ────────────────────────────────────────────────────────
     // Written by the timesheet app through /api/hr/internal/notifications. Its pages are
