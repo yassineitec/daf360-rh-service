@@ -1,9 +1,15 @@
 package com.daf360.rh.history;
 
+import com.daf360.rh.domain.enums.RequestStatus;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.repository.EmployeeProfileRepository;
+import com.daf360.rh.requests.FieldChange;
+import com.daf360.rh.requests.RequestFieldService;
+import com.daf360.rh.service.EmployeeRequestService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,6 +24,8 @@ import java.util.stream.Collectors;
  *
  * <p>A request older than its log still shows its submission and its outcome, rebuilt from
  * its own columns ({@code submission_date}, {@code resolution_date}, {@code closure_comment}).
+ * Profile values (V167) are shown on the submission (current → requested) and on each approval
+ * (before → kept), bank data masked like on the request itself.
  * Same shape as the profile's history ({@link ProfileHistoryService.Entry}).
  */
 @Service
@@ -30,14 +38,17 @@ public class EmployeeRequestActivityService {
 
     private final JdbcTemplate   jdbc;
     private final HistorySupport support;
+    private final EmployeeProfileRepository profileRepo;
+    private final RequestFieldService       fieldService;
 
     private record Req(String status, OffsetDateTime submitted, OffsetDateTime resolved, String closure,
-                       String channel, Long requesterUserId, String typeLabel) {}
+                       String channel, Long requesterUserId, String typeLabel,
+                       Long profileId, String fieldChanges, String decision) {}
 
-    public List<ProfileHistoryService.Entry> getActivity(Long requestId) {
+    public List<ProfileHistoryService.Entry> getActivity(Long requestId, Authentication auth) {
         List<Req> found = jdbc.query("""
                 SELECT r.status, r.submission_date, r.resolution_date, r.closure_comment, r.submission_channel,
-                       ep.user_id AS requester, COALESCE(t.display_name_fr, t.type_code) AS type_label
+                       r.employee_profile_id, r.field_changes, r.decision_comment, ep.user_id AS requester, COALESCE(t.display_name_fr, t.type_code) AS type_label
                 FROM [dbo].[employee_requests] r
                 LEFT JOIN [dbo].[employee_profiles] ep ON ep.id = r.employee_profile_id
                 LEFT JOIN [dbo].[request_type_catalog] t ON t.id = r.request_type_id
@@ -46,9 +57,22 @@ public class EmployeeRequestActivityService {
                         rs.getObject("submission_date", OffsetDateTime.class),
                         rs.getObject("resolution_date", OffsetDateTime.class),
                         rs.getString("closure_comment"), rs.getString("submission_channel"),
-                        nullableLong(rs.getObject("requester")), rs.getString("type_label")), requestId);
+                        nullableLong(rs.getObject("requester")), rs.getString("type_label"),
+                        nullableLong(rs.getObject("employee_profile_id")), rs.getString("field_changes"),
+                        rs.getString("decision_comment")), requestId);
         if (found.isEmpty()) throw new AppException(ErrorCode.NOT_FOUND, "Demande introuvable: id=" + requestId);
         Req req = found.get(0);
+        RequestStatus status = statusOf(req.status());
+        String message  = blank(EmployeeRequestService.employeeMessage(status, req.closure(), req.decision()));
+        String decision = blank(EmployeeRequestService.decisionComment(status, req.closure(), req.decision()));
+        List<FieldChange> fields = FieldChange.parse(req.fieldChanges());
+        RequestFieldService.Visibility visibility = fields.isEmpty() || req.profileId() == null
+                ? RequestFieldService.Visibility.HIDDEN
+                : fieldService.visibility(profileRepo.findById(req.profileId()).orElse(null), auth);
+        List<ProfileHistoryService.Change> requested = fields.stream().filter(c -> c.requested() != null)
+                .map(c -> change(c.field(), c.submittedBefore(), c.requested(), visibility)).toList();
+        List<ProfileHistoryService.Change> kept = fields.stream().filter(c -> c.applied() != null)
+                .map(c -> change(c.field(), c.before(), c.applied(), visibility)).toList();
 
         List<ProfileHistoryService.Entry> out = new ArrayList<>();
 
@@ -59,6 +83,7 @@ public class EmployeeRequestActivityService {
         String ov  = support.auditCol("al", "oldValue", "old_value", "NVARCHAR(MAX)");
         String nv  = support.auditCol("al", "newValue", "new_value", "NVARCHAR(MAX)");
         List<String> actions = new ArrayList<>();
+        List<Object[]> takeOvers = new ArrayList<>();
         jdbc.query("SELECT al.id, al.action, " + uid + " AS actor, " + ov + " AS old_v, " + nv + " AS new_v, al.[timestamp] AS at"
                         + " FROM [dbo].[audit_log] al WHERE " + et + " IN ('EmployeeRequest', 'EMPLOYEE_REQUEST')"
                         + " AND " + eid + " = ?",
@@ -75,9 +100,19 @@ public class EmployeeRequestActivityService {
                         changes.add(new ProfileHistoryService.Change("requestType", null,
                                 req.typeLabel() != null ? req.typeLabel() : newV));
                         if (req.channel() != null) changes.add(new ProfileHistoryService.Change("channel", null, req.channel()));
+                        changes.addAll(requested);
+                        comment = message;
                     } else if (action != null && action.startsWith("PROCESS_REQUEST")) {
                         category = "TRAITEMENT";
                         changes.add(new ProfileHistoryService.Change("status", oldV, newV));
+                        if (action.endsWith("APPROVED")) changes.addAll(kept);
+                    } else if ("TAKE_CHARGE_REQUEST".equals(action)) {
+                        category = "TRAITEMENT";
+                        changes.add(new ProfileHistoryService.Change("status", oldV, newV));
+                    } else if ("TAKE_OVER_REQUEST".equals(action)) {
+                        category = "TRAITEMENT";
+                        // From one officer to another: ids in the log, names on screen.
+                        takeOvers.add(new Object[]{changes, parseUser(oldV), parseUser(newV)});
                     } else if ("CANCEL_REQUEST".equals(action)) {
                         category = "DEMANDE";
                         changes.add(new ProfileHistoryService.Change("status", oldV, newV));
@@ -90,14 +125,26 @@ public class EmployeeRequestActivityService {
                             null, comment, changes));
                 }, String.valueOf(requestId));
 
+        if (!takeOvers.isEmpty()) {
+            Set<Long> ids = new HashSet<>();
+            takeOvers.forEach(t -> { ids.add((Long) t[1]); ids.add((Long) t[2]); });
+            ids.remove(null);
+            Map<Long, String> officers = support.userNames(ids);
+            for (Object[] t : takeOvers) {
+                @SuppressWarnings("unchecked")
+                List<ProfileHistoryService.Change> changes = (List<ProfileHistoryService.Change>) t[0];
+                changes.add(new ProfileHistoryService.Change("officer", officers.get(t[1]), officers.get(t[2])));
+            }
+        }
+
         // The decision's comment belongs to the latest processing line.
-        if (req.closure() != null && !req.closure().isBlank()) {
+        if (decision != null) {
             out.stream().filter(e -> e.eventType() != null && e.eventType().startsWith("PROCESS_REQUEST"))
                     .max(Comparator.comparing(ProfileHistoryService.Entry::performedAt, Comparator.nullsFirst(Comparator.naturalOrder())))
                     .ifPresent(e -> {
                         out.remove(e);
                         out.add(new ProfileHistoryService.Entry(e.id(), e.category(), e.eventType(), e.performedAt(),
-                                e.userId(), null, null, req.closure(), e.changes()));
+                                e.userId(), null, null, decision, e.changes()));
                     });
         }
 
@@ -107,7 +154,7 @@ public class EmployeeRequestActivityService {
             if (req.typeLabel() != null) ch.add(new ProfileHistoryService.Change("requestType", null, req.typeLabel()));
             if (req.channel() != null) ch.add(new ProfileHistoryService.Change("channel", null, req.channel()));
             out.add(new ProfileHistoryService.Entry("R-submit", "DEMANDE", "SUBMIT_REQUEST", req.submitted(),
-                    req.requesterUserId(), null, null, null, ch));
+                    req.requesterUserId(), null, null, message, ch));
         }
         boolean decided = actions.stream().anyMatch(a -> a != null
                 && (a.startsWith("PROCESS_REQUEST") || "CANCEL_REQUEST".equals(a)));
@@ -115,7 +162,7 @@ public class EmployeeRequestActivityService {
             boolean cancelled = "CANCELLED".equals(req.status());
             out.add(new ProfileHistoryService.Entry("R-outcome", cancelled ? "DEMANDE" : "TRAITEMENT",
                     cancelled ? "CANCEL_REQUEST" : "PROCESS_REQUEST_" + req.status(), req.resolved(), null, null, null,
-                    blank(req.closure()), List.of(new ProfileHistoryService.Change("status", null, req.status()))));
+                    decision, List.of(new ProfileHistoryService.Change("status", null, req.status()))));
         }
 
         // ── Level approvals ──
@@ -129,10 +176,12 @@ public class EmployeeRequestActivityService {
                 }, requestId);
 
         // ── Documents generated for the request ──
-        jdbc.query("SELECT id, document_type, generated_by, generated_at FROM [dbo].[generated_documents]"
+        jdbc.query("SELECT id, document_type, generated_by, generated_at, verification_code FROM [dbo].[generated_documents]"
                         + " WHERE employee_request_id = ?",
                 rs -> {
-                    out.add(new ProfileHistoryService.Entry("D-" + rs.getLong("id"), "DOCUMENT", "DOCUMENT_GENERATED",
+                    out.add(new ProfileHistoryService.Entry("D-" + rs.getLong("id"), "DOCUMENT",
+                            // Only a generated document carries a verification code.
+                            blank(rs.getString("verification_code")) != null ? "DOCUMENT_GENERATED" : "DOCUMENT_UPLOADED",
                             rs.getObject("generated_at", OffsetDateTime.class), nullableLong(rs.getObject("generated_by")),
                             null, null, null,
                             List.of(new ProfileHistoryService.Change("documentType", null, rs.getString("document_type")))));
@@ -146,6 +195,17 @@ public class EmployeeRequestActivityService {
                 .sorted(Comparator.comparing(ProfileHistoryService.Entry::performedAt,
                         Comparator.nullsLast(Comparator.reverseOrder())))
                 .toList();
+    }
+
+    private static ProfileHistoryService.Change change(String field, String before, String after,
+                                                       RequestFieldService.Visibility visibility) {
+        return new ProfileHistoryService.Change(field, RequestFieldService.mask(field, before, visibility),
+                RequestFieldService.mask(field, after, visibility));
+    }
+
+    private static RequestStatus statusOf(String v) {
+        try { return RequestStatus.valueOf(v); }
+        catch (IllegalArgumentException | NullPointerException e) { return null; }   // older statuses (RESOLVED…)
     }
 
     private static String blank(String v) {

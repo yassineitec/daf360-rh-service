@@ -54,7 +54,7 @@ class OffboardingKitCertificateTest {
         assertThat(url).isEqualTo("/data/ct.pdf");
         verify(pdfDocumentService).generateCertificatTravailPdf(5L,
             new OffboardingPdfData.WorkCertificateData(LocalDate.of(2026, 11, 30), "RESIGNATION"), 9L);
-        verify(pdfDocumentService, never()).generateAttestationTravailPdf(any(), any(), any());
+        verify(pdfDocumentService, never()).generateAttestationTravailPdf(any(), any(), any(), any());
         verifyNoInteractions(documentGenerationService);
     }
 

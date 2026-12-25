@@ -27,6 +27,7 @@ public enum ErrorCode {
     REQUEST_TYPE_NOT_FOUND          (HttpStatus.NOT_FOUND,                "Type de demande introuvable"),
     REQUEST_DUPLICATE               (HttpStatus.CONFLICT,                 "Une demande du même type est déjà en cours"),
     REQUEST_CANNOT_CANCEL           (HttpStatus.UNPROCESSABLE_CONTENT,     "Seules les demandes SUBMITTED peuvent être annulées"),
+    REQUEST_FOUR_EYES               (HttpStatus.FORBIDDEN,                "La seconde validation doit être faite par une autre personne"),
     REQUEST_WRONG_STATUS            (HttpStatus.UNPROCESSABLE_CONTENT,     "Statut incompatible avec cette action"),
     DOCUMENT_GENERATION_FAILED      (HttpStatus.INTERNAL_SERVER_ERROR,    "Échec de la génération du document"),
     PARAMETER_NOT_FOUND             (HttpStatus.NOT_FOUND,                "Paramètre introuvable"),

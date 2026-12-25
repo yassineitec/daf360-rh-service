@@ -377,8 +377,9 @@ public class OffboardingWorkflowService {
      *
      * The file can be opened from a profile with nothing but a departure type, so the
      * declaration is completed here rather than at creation. Setting `lastWorkingDay` is
-     * what marks the stage done and unlocks the downstream stages, so it carries a real
-     * rule: it cannot precede the trigger date.
+     * what marks the stage done and unlocks the downstream stages. It may precede the
+     * trigger date: that one is stamped when the file is opened, and RH also records
+     * departures that already happened.
      *
      * Refused on a terminal file — a validated or cancelled departure is history.
      */
@@ -390,14 +391,6 @@ public class OffboardingWorkflowService {
         if (!ACTIVE_STATUSES.contains(instance.getStatus())) {
             throw new AppException(ErrorCode.INVALID_TRANSITION,
                 "La déclaration d'un dossier " + instance.getStatus() + " ne peut plus être modifiée.");
-        }
-
-        if (request.getLastWorkingDay() != null
-                && instance.getTriggerDate() != null
-                && request.getLastWorkingDay().isBefore(instance.getTriggerDate())) {
-            throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
-                "Le dernier jour travaillé ne peut pas précéder la date de déclaration ("
-                + instance.getTriggerDate() + ").");
         }
 
         LocalDate previousLastWorkingDay = instance.getLastWorkingDay();
@@ -538,12 +531,6 @@ public class OffboardingWorkflowService {
         }
         // V65 — the manager-set window and the written PV.
         if (request.getHandoverStartedAt() != null) {
-            if (instance.getLastWorkingDay() != null
-                    && request.getHandoverStartedAt().isAfter(instance.getLastWorkingDay())) {
-                throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
-                    "Le début de la passation ne peut pas être postérieur au dernier jour "
-                    + "travaillé (" + instance.getLastWorkingDay() + ").");
-            }
             instance.setHandoverStartedAt(request.getHandoverStartedAt());
         }
         if (request.getHandoverMinutesText() != null) {
@@ -1659,12 +1646,6 @@ public class OffboardingWorkflowService {
 
         LocalDate previousLastWorkingDay = instance.getLastWorkingDay();
         if (request.getLastWorkingDay() != null) {
-            if (instance.getTriggerDate() != null
-                    && request.getLastWorkingDay().isBefore(instance.getTriggerDate())) {
-                throw new AppException(ErrorCode.BUSINESS_RULE_VIOLATION,
-                    "Le dernier jour travaillé ne peut pas précéder la date de déclaration ("
-                    + instance.getTriggerDate() + ").");
-            }
             instance.setLastWorkingDay(request.getLastWorkingDay());
         }
         if (request.getNoticePaidNotWorked() != null) {

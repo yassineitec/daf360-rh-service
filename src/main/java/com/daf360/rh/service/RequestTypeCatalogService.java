@@ -7,6 +7,8 @@ import com.daf360.rh.dto.requests.RequestTypeResponseDto;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
 import com.daf360.rh.repository.RequestTypeCatalogRepository;
+import com.daf360.rh.requests.RequestField;
+import com.daf360.rh.requests.RequestTypeRules;
 import com.daf360.rh.security.TenantService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +63,7 @@ public class RequestTypeCatalogService {
                             .isActive(true)
                             .createdAt(LocalDateTime.now())
                             .build();
+                    RequestTypeRules.configure(entity, null, null);
                     typeRepo.save(entity);
                 }
             });
@@ -101,24 +104,29 @@ public class RequestTypeCatalogService {
                 .isActive(true)
                 .createdAt(LocalDateTime.now())
                 .build();
+        RequestTypeRules.configure(entity, dto.getAcceptanceAction(), dto.getTargetFields());
         RequestTypeCatalog saved = typeRepo.save(entity);
-        auditService.log(actorId(auth), "CREATE_REQUEST_TYPE", "RequestTypeCatalog", saved.getId(),
-                null, saved.getTypeCode());
+        auditService.logInTransaction(actorId(auth), "CREATE_REQUEST_TYPE", "RequestTypeCatalog", saved.getId(),
+                null, saved.getTypeCode() + " | " + settings(saved));
         return toDto(saved);
     }
 
     public RequestTypeResponseDto update(Long id, RequestTypeCreateDto dto, Authentication auth) {
         RequestTypeCatalog entity = findOrThrow(id);
         requireInScope(entity.getPaysId());
+        String before = settings(entity);
         if (dto.getDisplayNameFr() != null) entity.setDisplayNameFr(dto.getDisplayNameFr());
         if (dto.getDisplayNameEn() != null) entity.setDisplayNameEn(dto.getDisplayNameEn());
         if (dto.getDescription() != null)   entity.setDescription(dto.getDescription());
         if (dto.getDescriptionEn() != null) entity.setDescriptionEn(blankToNull(dto.getDescriptionEn()));
         if (dto.getDefaultSlaDays() != null) entity.setDefaultSlaDays(dto.getDefaultSlaDays());
         if (dto.getDocumentTemplateUrl() != null) entity.setDocumentTemplateUrl(dto.getDocumentTemplateUrl());
+        if (dto.getApprovalLevel() != null) entity.setApprovalLevel(dto.getApprovalLevel());
+        RequestTypeRules.configure(entity, dto.getAcceptanceAction(), dto.getTargetFields());
         entity.setUpdatedAt(LocalDateTime.now());
         RequestTypeCatalog saved = typeRepo.save(entity);
-        auditService.log(actorId(auth), "UPDATE_REQUEST_TYPE", "RequestTypeCatalog", id, null, null);
+        auditService.logInTransaction(actorId(auth), "UPDATE_REQUEST_TYPE", "RequestTypeCatalog", id,
+                before, settings(saved));
         return toDto(saved);
     }
 
@@ -164,7 +172,17 @@ public class RequestTypeCatalogService {
         dto.setDefaultSlaDays(t.getDefaultSlaDays());
         dto.setDocumentTemplateUrl(t.getDocumentTemplateUrl());
         dto.setIsActive(t.getIsActive());
+        dto.setAcceptanceAction(RequestTypeRules.actionOf(t));
+        dto.setTargetFields(RequestTypeRules.fieldsOf(t).stream().map(RequestField::code).toList());
         return dto;
+    }
+
+    /** The settings that decide what happens to a request, for the audit log. */
+    private static String settings(RequestTypeCatalog t) {
+        return "action=" + RequestTypeRules.actionOf(t)
+                + " | fields=" + RequestTypeRules.fieldsOf(t).stream().map(RequestField::code)
+                        .collect(Collectors.joining(","))
+                + " | level=" + t.getApprovalLevel() + " | sla=" + t.getDefaultSlaDays();
     }
 
     /** Trimmed value, or null when blank — an empty English description means "none". */

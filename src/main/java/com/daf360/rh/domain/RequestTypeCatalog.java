@@ -1,5 +1,6 @@
 package com.daf360.rh.domain;
 
+import com.daf360.rh.domain.enums.RequestAction;
 import com.daf360.rh.domain.enums.RequestCategory;
 import jakarta.persistence.*;
 import lombok.*;
@@ -64,6 +65,16 @@ public class RequestTypeCatalog {
 
     @Column(name = "document_template_url", length = 500)
     private String documentTemplateUrl;
+
+    /** What accepting does (V167). Null = default of the code / category: read it through
+     *  {@link com.daf360.rh.requests.RequestTypeRules}. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "acceptance_action", length = 30)
+    private RequestAction acceptanceAction;
+
+    /** Profile fields of UPDATE_PROFILE, comma separated (codes of RequestField). */
+    @Column(name = "target_fields", length = 500)
+    private String targetFields;
 
     @Column(name = "is_active", nullable = false)
     @Builder.Default

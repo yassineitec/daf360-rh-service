@@ -10,4 +10,6 @@ public class RequestFilterDto {
     private java.util.List<Long> paysIds;
     private RequestStatus status;
     private Long          typeId;
+    /** Undecided requests only (the /rh/requests inbox); ignored when a status is given. */
+    private boolean       open;
 }

@@ -96,6 +96,7 @@ public final class PermissionDescriptions {
         Map.entry("RH_ADMIN_HELP_FAQ", new Info("Administrer l’aide et la FAQ", "Gérer les questions de la FAQ et les réponses de l’assistant d’aide RH.")),
         Map.entry("RH_ADMIN_INTERVIEW_TYPES", new Info("Administrer les types d'entretien", "Gérer les types d'entretien et leurs questionnaires.")),
         Map.entry("RH_APPROVE_RECRUITMENT_DEMAND", new Info("Approuver une demande de recrutement", "Approuver ou refuser une demande de recrutement.")),
+        Map.entry("RH_APPROVE_SENSITIVE_REQUESTS", new Info("Seconde validation des demandes sensibles", "Donner la seconde validation d'une demande de coordonnées bancaires, après une autre personne.")),
         Map.entry("RH_ARBITRATE_CDI_CONVERSION", new Info("Arbitrer une conversion CDI", "Trancher une demande de conversion CDI escaladée.")),
         Map.entry("RH_COMPLETE_OFFBOARDING_TASK", new Info("Réaliser une tâche de départ", "Cocher les tâches d'offboarding qui lui sont confiées.")),
         Map.entry("RH_CONDUCT_EXIT_INTERVIEW", new Info("Mener l'entretien de sortie", "Saisir l'entretien de sortie du salarié.")),

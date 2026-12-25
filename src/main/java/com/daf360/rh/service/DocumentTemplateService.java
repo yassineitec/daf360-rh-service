@@ -290,6 +290,12 @@ public class DocumentTemplateService {
         return repo.findFirstByPaysIdAndNameAndIsActiveTrue(paysId, name).map(DocumentTemplate::getLang);
     }
 
+    /** Whether renderByName() would really write this document in this language, not fall back to French. */
+    @Transactional(readOnly = true)
+    public boolean hasActive(String name, Long paysId, String lang) {
+        return repo.findFirstByPaysIdAndNameAndLangAndIsActiveTrue(paysId, name, lang).isPresent();
+    }
+
     /** Admin raw-HTML preview — renders arbitrary HTML without saving. */
     public byte[] previewRaw(String htmlContent, Long paysId, Long employeeProfileId, String lang) {
         Long effectivePaysId = tenantService.resolvePays(paysId);
