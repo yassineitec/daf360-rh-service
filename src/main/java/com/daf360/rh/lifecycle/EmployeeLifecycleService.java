@@ -527,7 +527,7 @@ public class EmployeeLifecycleService {
     @Transactional(readOnly = true)
     @PreAuthorize("@profileAccess.canReadContracts(authentication)")
     public List<ContractTransitionHistoryDto> getEmployeeLifecycleHistory(Long employeeProfileId) {
-        return withNames(transitionRepo.findByEmployeeProfileIdOrderByTriggeredAtAsc(employeeProfileId)
+        return withNames(transitionRepo.findByEmployeeProfileIdOrderByTriggeredAtDescIdDesc(employeeProfileId)
             .stream().map(this::mapToHistoryDto).collect(Collectors.toList()));
     }
 

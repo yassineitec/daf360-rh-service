@@ -14,6 +14,9 @@ public interface EmployeeLifecycleTransitionRepository
     /** Full history for an employee across all their contracts. */
     List<EmployeeLifecycleTransition> findByEmployeeProfileIdOrderByTriggeredAtAsc(Long employeeProfileId);
 
+    /** Chronologie du profil (onglet Contrats) : la transition la plus récente en tête. */
+    List<EmployeeLifecycleTransition> findByEmployeeProfileIdOrderByTriggeredAtDescIdDesc(Long employeeProfileId);
+
     /** How many times an action was taken on a contract (e.g. RENEW_TRIAL). */
     long countByContract_IdAndActionCode(Long contractId, String actionCode);
 }

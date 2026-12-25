@@ -118,12 +118,12 @@ public class ItProvisioningService {
         }
 
         return provs.stream()
-                .sorted(Comparator.comparing(p -> {
+                .sorted(Comparator.comparing((ItProvisioning p) -> {
                     Candidate c = candidateMap.get(p.getCandidateId());
                     return c != null && c.getAcceptedAt() != null
                             ? c.getAcceptedAt()
                             : OffsetDateTime.MIN;
-                }))
+                }).reversed())   // acceptation la plus récente en tête
                 .map(p -> toListItem(p, candidateMap.get(p.getCandidateId()),
                         assetsByProv.getOrDefault(p.getId(), List.of())))
                 .collect(Collectors.toList());
@@ -161,12 +161,12 @@ public class ItProvisioningService {
                 .map(ItProvisioning::getCompletedBy).filter(Objects::nonNull).collect(Collectors.toSet()));
 
         return provs.stream()
-                .sorted(Comparator.comparing(p -> {
+                .sorted(Comparator.comparing((ItProvisioning p) -> {
                     Candidate c = candidateMap.get(p.getCandidateId());
                     return c != null && c.getAcceptedAt() != null
                             ? c.getAcceptedAt()
                             : OffsetDateTime.MIN;
-                }))
+                }).reversed())   // acceptation la plus récente en tête
                 .map(p -> toListItem(p, candidateMap.get(p.getCandidateId()),
                         assetsByProv.getOrDefault(p.getId(), List.of()),
                         completedByNames.get(p.getCompletedBy())))

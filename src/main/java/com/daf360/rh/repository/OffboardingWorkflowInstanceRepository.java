@@ -24,7 +24,7 @@ public interface OffboardingWorkflowInstanceRepository
             SELECT w FROM OffboardingWorkflowInstance w
             WHERE w.paysId IN :paysIds
               AND w.status <> 'ARCHIVED'
-            ORDER BY w.triggerDate ASC
+            ORDER BY w.triggerDate DESC, w.id DESC
             """)
     List<OffboardingWorkflowInstance> findActiveByPaysIn(
             @org.springframework.data.repository.query.Param("paysIds") java.util.Collection<Long> paysIds);
@@ -47,14 +47,14 @@ public interface OffboardingWorkflowInstanceRepository
             SELECT w FROM OffboardingWorkflowInstance w
             WHERE w.paysId = :paysId
               AND w.status <> 'ARCHIVED'
-            ORDER BY w.triggerDate ASC
+            ORDER BY w.triggerDate DESC, w.id DESC
             """)
     List<OffboardingWorkflowInstance> findActiveByPays(@Param("paysId") Long paysId);
 
     @Query("""
             SELECT w FROM OffboardingWorkflowInstance w
             WHERE w.status <> 'ARCHIVED'
-            ORDER BY w.triggerDate ASC
+            ORDER BY w.triggerDate DESC, w.id DESC
             """)
     List<OffboardingWorkflowInstance> findAllActive();
 }

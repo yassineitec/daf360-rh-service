@@ -449,7 +449,9 @@ public class CandidateService {
         // stage query has no ORDER BY of its own (it overrode the list's column sort), so an
         // unsorted request gets the usual newest-first.
         boolean byStage = status == null && stage != null && !stage.isBlank();
-        Pageable stagePage = byStage && pageable.getSort().isUnsorted()
+        // Sans tri demandé, la liste (avec ou sans étape) montre aussi le plus récent en tête :
+        // searchPaged n'a pas d'ORDER BY, SQL Server rendait l'ordre d'insertion.
+        Pageable stagePage = pageable.getSort().isUnsorted()
                 ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), Sort.by(Sort.Direction.DESC, "createdAt"))
                 : pageable;
         Page<Candidate> page = byStage
@@ -457,7 +459,7 @@ public class CandidateService {
                         pays.unfiltered(), pays.idsOrPlaceholder(), search,
                         filter.departmentId(), demandId, filter.spontaneous(), createdFrom, createdTo, stagePage)
                 : candidateRepo.searchPaged(status, pays.unfiltered(), pays.idsOrPlaceholder(), search,
-                        filter.departmentId(), demandId, filter.spontaneous(), createdFrom, createdTo, pageable);
+                        filter.departmentId(), demandId, filter.spontaneous(), createdFrom, createdTo, stagePage);
 
         Map<Long, String> contractLabels = resolveEmploymentTypeLabels(page.getContent());
         Map<Long, CandidateInterview> nextInterviews = resolveNextInterviews(page.getContent());

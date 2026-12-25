@@ -156,7 +156,7 @@ public class OnboardingService {
                 })
                 .sorted(Comparator.comparing(
                         OnboardingListItem::getMs365EmailCreatedAt,
-                        Comparator.nullsLast(Comparator.naturalOrder())))
+                        Comparator.nullsLast(Comparator.reverseOrder())))   // le plus récent en tête
                 .collect(Collectors.toList());
     }
 
