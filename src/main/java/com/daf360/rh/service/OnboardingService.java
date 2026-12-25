@@ -1009,9 +1009,22 @@ public class OnboardingService {
                 .itReminderNextAllowedAt(nextReminder)
                 // Meta
                 .candidateStatus(c.getStatus())
+                .employeeProfileId(hiredProfileId(c, existingProfile))
                 .hasDraft(hasDraft)
                 .draftSavedAt(draftSavedAt)
                 .build();
+    }
+
+    /**
+     * The profile a HIRED candidate became, so the page can link to it instead of offering
+     * a wizard the server will refuse. Looked up by candidate first (the onboarding and the
+     * direct hire both stamp it), then by the IT account. Null while not hired.
+     */
+    private Long hiredProfileId(Candidate c, EmployeeProfile existingProfile) {
+        if (c.getStatus() != CandidateStatus.HIRED) return null;
+        return profileRepo.findByCandidateId(c.getId())
+                .map(EmployeeProfile::getId)
+                .orElse(existingProfile != null ? existingProfile.getId() : null);
     }
 
     // ─── Section 2c — Contrat: the signed PDF ─────────────────────────────────

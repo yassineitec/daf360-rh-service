@@ -4,6 +4,7 @@ import com.daf360.rh.common.PersonNameFormatter;
 import com.daf360.rh.common.UserScope;
 import com.daf360.rh.exception.AppException;
 import com.daf360.rh.exception.ErrorCode;
+import com.daf360.rh.security.AccountStatusCache;
 import com.daf360.rh.security.TenantService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -78,6 +79,8 @@ public class AdminUserService {
 
     private final JdbcTemplate jdbc;
     private final TenantService tenantService;
+    private final AuditService auditService;
+    private final AccountStatusCache accountStatus;
 
     // ── Read ──────────────────────────────────────────────────────────────────
 
@@ -233,6 +236,43 @@ public class AdminUserService {
             throw new AppException(ErrorCode.NOT_FOUND, "Utilisateur introuvable: " + userId);
         }
         log.info("Admin {} set is_employee={} on user {}", actorId, isEmployee, userId);
+    }
+
+    /**
+     * Archive (active = false) or unarchive (active = true) an account — reversible.
+     *
+     * Archiving sets `Users.isActive = 0`, which every door already reads: the portal refuses
+     * the Azure sign-in (UserSyncService) and the token refresh (AuthController), and rh-service
+     * refuses each request (JwtAuthFilter → AccountStatusCache). The portal refresh token is
+     * cleared too, so the open session cannot be extended. Nothing of the HR file is touched —
+     * unlike the lifecycle ARCHIVED status, which pseudonymises it for good.
+     *
+     * An administrator cannot archive their own account: that would lock them out mid-click,
+     * with no one left on the screen to undo it.
+     */
+    @Transactional
+    public AdminUserRow setActive(Long userId, Boolean active, Long actorId) {
+        if (active == null) badRequest("active is required");
+        AdminUserRow target = byId(userId);
+        if (target == null) {
+            throw new AppException(ErrorCode.NOT_FOUND, "Utilisateur introuvable: " + userId);
+        }
+        if (!active && userId.equals(actorId)) {
+            badRequest("Vous ne pouvez pas archiver votre propre compte.");
+        }
+        requirePaysInScope(target.getPaysId());
+        int updated = active
+            ? jdbc.update("UPDATE [dbo].[Users] SET isActive = 1 WHERE id = ?", userId)
+            : jdbc.update("UPDATE [dbo].[Users] SET isActive = 0, refresh_token = NULL WHERE id = ?", userId);
+        if (updated == 0) {
+            throw new AppException(ErrorCode.NOT_FOUND, "Utilisateur introuvable: " + userId);
+        }
+        accountStatus.evict(userId);
+        auditService.log(actorId != null ? actorId.toString() : null,
+            active ? "USER_UNARCHIVED" : "USER_ARCHIVED", "User", userId,
+            "isActive=" + target.isActive(), "isActive=" + active);
+        log.info("Admin {} set isActive={} on user {}", actorId, active, userId);
+        return byId(userId);
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
