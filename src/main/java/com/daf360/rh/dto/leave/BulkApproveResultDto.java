@@ -13,7 +13,18 @@ import java.util.List;
 public record BulkApproveResultDto(
         int approved,
         int failed,
-        List<Failure> failures
+        List<Failure> failures,
+        /** Requests left pending because their payroll month is locked (deadline passed or closed). */
+        int skipped,
+        List<Skipped> skippedItems
 ) {
+    /** The pre-payroll-lock shape: nothing skipped. */
+    public BulkApproveResultDto(int approved, int failed, List<Failure> failures) {
+        this(approved, failed, failures, 0, List.of());
+    }
+
     public record Failure(Long leaveRequestId, String employee, String reason) {}
+
+    /** Not approved because a touched payroll month is locked; {@code reason} is the 409 message. */
+    public record Skipped(Long leaveRequestId, String employee, String reason) {}
 }
