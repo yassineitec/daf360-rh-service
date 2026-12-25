@@ -62,6 +62,20 @@ class PayrollInputGuardTest {
     }
 
     @Test
+    void deadlinePassed_isAllowed_forPayrollSuperAdmin() {
+        actor("PAYROLL_SUPER_ADMIN");
+        when(client.check(1L, FROM, TO)).thenReturn(Optional.of(locked("DEADLINE_PASSED", "deadline msg")));
+        assertThatCode(() -> guard.requireOpen(1L, FROM, TO)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void closed_isRefused_forPayrollSuperAdmin() {
+        actor("PAYROLL_SUPER_ADMIN");
+        when(client.check(1L, FROM, TO)).thenReturn(Optional.of(locked("CLOSED", "clôturée msg")));
+        assertThatThrownBy(() -> guard.requireOpen(1L, FROM, TO)).isInstanceOf(AppException.class);
+    }
+
+    @Test
     void deadlinePassed_isAllowed_withBypass() {
         actor("PAYROLL_BYPASS_INPUT_DEADLINE");
         when(client.check(1L, FROM, TO)).thenReturn(Optional.of(locked("DEADLINE_PASSED", "deadline msg")));

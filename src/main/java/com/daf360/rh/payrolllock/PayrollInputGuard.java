@@ -111,7 +111,8 @@ public class PayrollInputGuard {
     private static boolean hasBypass() {
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
         return auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> PermissionCatalog.PAYROLL_BYPASS_INPUT_DEADLINE.equals(a.getAuthority()));
+                .anyMatch(a -> PermissionCatalog.PAYROLL_BYPASS_INPUT_DEADLINE.equals(a.getAuthority())
+                        || PermissionCatalog.PAYROLL_SUPER_ADMIN.equals(a.getAuthority()));
     }
 
     static String fallbackMessage(MonthLock m, boolean closed) {
