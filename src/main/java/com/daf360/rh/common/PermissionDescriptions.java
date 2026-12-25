@@ -76,6 +76,7 @@ public final class PermissionDescriptions {
         Map.entry("PAYROLL_MANAGE_EMPLOYEE_CONFIG", new Info("Modifier la configuration de paie", "Modifier la configuration de paie des salariés.")),
         Map.entry("PAYROLL_MANAGE_RUBRIQUES", new Info("Gérer les rubriques de paie", "Ajouter et modifier les rubriques (éléments du bulletin) du moteur.")),
         Map.entry("PAYROLL_MANAGE_SALARY_ADVANCES", new Info("Gérer les avances sur salaire", "Verser les avances, suivre les retenues mensuelles et régler les règles par pays.")),
+        Map.entry("PAYROLL_BYPASS_INPUT_DEADLINE", new Info("Saisir après la date limite de paie", "Valider ou modifier des absences, autorisations, primes ou avances après la date limite de saisie de la paie (pas sur un mois clôturé).")),
         Map.entry("PAYROLL_CLOSE_PERIOD", new Info("Clôturer la paie du mois", "Clôturer un mois de paie (plus de recalcul ensuite) et régler le calendrier de clôture par pays.")),
         Map.entry("PAYROLL_REOPEN_PERIOD", new Info("Rouvrir un mois de paie clôturé", "Rouvrir un mois clôturé pour le recalculer ; le motif est obligatoire et conservé.")),
         Map.entry("PAYROLL_RUN_CALIBRATION", new Info("Lancer une calibration", "Lancer la calibration du moteur de paie.")),

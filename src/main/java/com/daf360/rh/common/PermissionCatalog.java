@@ -281,6 +281,8 @@ public final class PermissionCatalog {
     public static final String PAYROLL_CLOSE_PERIOD                = "PAYROLL_CLOSE_PERIOD";
     /** Reopen a closed payroll month — reason required, kept in history. */
     public static final String PAYROLL_REOPEN_PERIOD               = "PAYROLL_REOPEN_PERIOD";
+    /** Write payroll inputs (leaves, autorisations, primes, advances) after the country's input deadline — never on a closed month. */
+    public static final String PAYROLL_BYPASS_INPUT_DEADLINE       = "PAYROLL_BYPASS_INPUT_DEADLINE";
 
     // ── Groups for catalog API ────────────────────────────────────────────────
     public record PermGroup(String label, List<String> codes) {}
@@ -337,7 +339,8 @@ public final class PermissionCatalog {
             PAYROLL_MANAGE_RUBRIQUES, PAYROLL_MANAGE_COUNTRIES,
             PAYROLL_VIEW_EMPLOYEE_CONFIG, PAYROLL_MANAGE_EMPLOYEE_CONFIG,
             PAYROLL_MANAGE_SALARY_ADVANCES,
-            PAYROLL_CLOSE_PERIOD, PAYROLL_REOPEN_PERIOD
+            PAYROLL_CLOSE_PERIOD, PAYROLL_REOPEN_PERIOD,
+            PAYROLL_BYPASS_INPUT_DEADLINE
         ))
     );
 
