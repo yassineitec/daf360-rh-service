@@ -52,6 +52,7 @@ class AutorisationServicePayrollLockTest {
 
     @BeforeEach
     void setUp() {
+        when(access.paysOf(any(), any())).thenAnswer(i -> i.getArgument(0) != null ? i.getArgument(0) : PAYS);
         when(approvers.canDecide(any(), any(), any())).thenReturn(true);
         when(repository.save(any(Autorisation.class))).thenAnswer(i -> i.getArgument(0));
         when(jdbcTemplate.queryForList(anyString(), eq(Long.class), any())).thenReturn(List.of(PAYS));
@@ -118,6 +119,22 @@ class AutorisationServicePayrollLockTest {
         assertThatThrownBy(() -> service.update(1L, dto(newDay), 9L, true)).isInstanceOf(AppException.class);
         verify(payrollGuard).requireOpen(PAYS, DAY, DAY);
         verify(repository, never()).save(any());
+    }
+
+    @Test
+    void updateOfPending_bySettler_isNotGuarded() {
+        when(repository.findById(1L)).thenReturn(Optional.of(aut(DemandeEtat.EN_ATTENTE)));
+        service.update(1L, dto(DAY.plusDays(1)), 9L, true);
+        verifyNoInteractions(payrollGuard);
+    }
+
+    @Test
+    void legacyRowWithNullPays_isGuardedWithEmployeePays() {
+        Autorisation a = aut(DemandeEtat.VALIDE);
+        a.setPaysId(null);
+        when(repository.findById(1L)).thenReturn(Optional.of(a));
+        service.archive(1L, 9L);
+        verify(payrollGuard).requireOpen(PAYS, DAY, DAY);
     }
 
     @Test

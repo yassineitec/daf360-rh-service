@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Asks the payroll service whether the payroll months touched by a date range still accept
@@ -28,24 +29,32 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class PayrollPeriodLockClient {
 
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration READ_TIMEOUT = Duration.ofSeconds(8);
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(2);
+    private static final Duration READ_TIMEOUT = Duration.ofSeconds(3);
     private static final ObjectMapper JSON = new ObjectMapper()
             .disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES);
 
+    private static final AtomicBoolean NOT_CONFIGURED_WARNED = new AtomicBoolean();
+
     private final AppProperties appProperties;
+
+    private static void notConfigured(String what, Long paysId, LocalDate from, LocalDate to) {
+        if (NOT_CONFIGURED_WARNED.compareAndSet(false, true)) {
+            log.warn("PayrollPeriodLock: {} — saisie autorisée sans contrôle (logged once; next at DEBUG)", what);
+        } else {
+            log.debug("PayrollPeriodLock: {} — saisie autorisée (pays {}, {} → {})", what, paysId, from, to);
+        }
+    }
 
     public Optional<LockCheck> check(Long paysId, LocalDate from, LocalDate to) {
         String base = appProperties.getPayrollApiBaseUrl();
         String key = appProperties.getInternalApiKey();
         if (base == null || base.isBlank()) {
-            log.warn("PayrollPeriodLock: payroll-api-base-url non configurée — saisie autorisée sans contrôle (pays {}, {} → {})",
-                    paysId, from, to);
+            notConfigured("payroll-api-base-url non configurée", paysId, from, to);
             return Optional.empty();
         }
         if (key == null || key.isBlank()) {
-            log.warn("PayrollPeriodLock: app.internal-api-key vide — saisie autorisée sans contrôle (pays {}, {} → {})",
-                    paysId, from, to);
+            notConfigured("app.internal-api-key vide", paysId, from, to);
             return Optional.empty();
         }
         String url = base.replaceAll("/+$", "") + "/api/payroll/internal/period-lock?paysId=" + paysId

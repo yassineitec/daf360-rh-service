@@ -64,6 +64,7 @@ class LeaveRequestServicePayrollLockTest {
 
     @BeforeEach
     void setUp() {
+        when(access.paysOf(any(), any())).thenAnswer(i -> i.getArgument(0) != null ? i.getArgument(0) : PAYS);
         when(absenceTypes.findByCode("CONGE")).thenReturn(Optional.of(conge));
         when(approvers.canDecide(any(), any(), any())).thenReturn(true);
         when(repository.save(any(LeaveRequest.class))).thenAnswer(i -> i.getArgument(0));
@@ -167,6 +168,37 @@ class LeaveRequestServicePayrollLockTest {
         when(repository.countOverlapping(any(), any(), any(), any())).thenReturn(1L); // stop early
         assertThatThrownBy(() -> service.update(1L, dto(D1, D2), 101L, false)).isInstanceOf(AppException.class);
         verifyNoInteractions(payrollGuard);
+    }
+
+    @Test
+    void updateOfPending_bySettler_isNotGuarded() {
+        when(repository.findById(1L)).thenReturn(Optional.of(leave(1L, DemandeEtat.EN_ATTENTE)));
+        when(repository.countOverlapping(any(), any(), any(), any())).thenReturn(1L); // stop early
+        assertThatThrownBy(() -> service.update(1L, dto(D1, D2), 9L, true)).isInstanceOf(AppException.class);
+        verifyNoInteractions(payrollGuard);
+    }
+
+    @Test
+    void legacyRowWithNullPays_isGuardedWithEmployeePays() {
+        LeaveRequest l = leave(1L, DemandeEtat.EN_ATTENTE);
+        l.setPaysId(null);
+        when(repository.findById(1L)).thenReturn(Optional.of(l));
+        service.decide(1L, approve(), 5L, false);
+        verify(payrollGuard).requireOpen(PAYS, D1, D2);
+    }
+
+    @Test
+    void bulkApprove_opensAndClosesTheGuardBatch() {
+        when(absenceTypes.findCodesHiddenFromManagers()).thenReturn(List.of());
+        when(repository.findPendingIdsForManager(any(), any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of(1L, 2L, 3L));
+        for (long i = 1; i <= 3; i++) when(repository.findById(i)).thenReturn(Optional.of(leave(i, DemandeEtat.EN_ATTENTE)));
+        BulkApproveResultDto r = service.bulkApprove(5L, null, null, null, null, null, null, false);
+        assertThat(r.approved()).isEqualTo(3);
+        var order = inOrder(payrollGuard);
+        order.verify(payrollGuard).beginBatch();
+        order.verify(payrollGuard, times(3)).requireOpen(PAYS, D1, D2);
+        order.verify(payrollGuard).endBatch();
     }
 
     @Test

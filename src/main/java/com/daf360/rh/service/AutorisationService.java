@@ -153,10 +153,11 @@ public class AutorisationService {
             access.requireInScope(access.paysOf(existing.getPaysId(), existing.getCollaborateurId()));
         }
 
-        // A decided autorisation (or an HR edit) moves payroll inputs on the old AND the new day.
-        if (existing.getEtatDemande() == DemandeEtat.VALIDE || canSettle) {
-            payrollGuard.requireOpen(existing.getPaysId(), existing.getDateAutorisation(), existing.getDateAutorisation());
-            payrollGuard.requireOpen(existing.getPaysId(), dto.getDateAutorisation(), dto.getDateAutorisation());
+        // A decided autorisation moves payroll inputs on the old AND the new day.
+        if (existing.getEtatDemande() == DemandeEtat.VALIDE) {
+            Long guardPays = access.paysOf(existing.getPaysId(), existing.getCollaborateurId());
+            payrollGuard.requireOpen(guardPays, existing.getDateAutorisation(), existing.getDateAutorisation());
+            payrollGuard.requireOpen(guardPays, dto.getDateAutorisation(), dto.getDateAutorisation());
         }
 
         int minutes = durationOf(dto);
@@ -196,7 +197,7 @@ public class AutorisationService {
         }
 
         if (Boolean.TRUE.equals(decision.getApproved())) {
-            payrollGuard.requireOpen(a.getPaysId(), a.getDateAutorisation(), a.getDateAutorisation());
+            payrollGuard.requireOpen(access.paysOf(a.getPaysId(), a.getCollaborateurId()), a.getDateAutorisation(), a.getDateAutorisation());
             // Re-checked at approval, not only at submission: the quota may have been filled
             // by another request approved in between, and this is the moment it is spent.
             assertFitsOnApproval(a);
@@ -266,7 +267,7 @@ public class AutorisationService {
         DemandeEtat before = a.getEtatDemande();
         // Cancelling an approved autorisation changes the payroll inputs of its month.
         if (before == DemandeEtat.VALIDE) {
-            payrollGuard.requireOpen(a.getPaysId(), a.getDateAutorisation(), a.getDateAutorisation());
+            payrollGuard.requireOpen(access.paysOf(a.getPaysId(), a.getCollaborateurId()), a.getDateAutorisation(), a.getDateAutorisation());
         }
         a.setEtatDemande(DemandeEtat.ARCHIVE);
         a.setDecidedBy(actorId);

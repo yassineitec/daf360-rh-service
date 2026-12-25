@@ -12,6 +12,9 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -34,6 +37,41 @@ public class PayrollInputGuard {
 
     private final PayrollPeriodLockClient client;
 
+    /** Memo of one batch (see {@link #beginBatch()}); per thread, so concurrent requests never share it. */
+    private static final class Batch {
+        final Map<List<Object>, Optional<LockCheck>> memo = new HashMap<>();
+        boolean clientFailed;
+    }
+
+    private final ThreadLocal<Batch> batch = new ThreadLocal<>();
+
+    /**
+     * Starts a batch on this thread: identical (pays, from, to) checks hit payroll once, and after
+     * the first failed call no further call is made (fail-open) — a bulk approval must not stack
+     * one HTTP timeout per request inside its transaction. Always pair with {@link #endBatch()}
+     * in a {@code finally}.
+     */
+    public void beginBatch() {
+        batch.set(new Batch());
+    }
+
+    public void endBatch() {
+        batch.remove();
+    }
+
+    private Optional<LockCheck> lookup(Long paysId, LocalDate start, LocalDate end) {
+        Batch b = batch.get();
+        if (b == null) return client.check(paysId, start, end);
+        List<Object> key = List.of(paysId, start, end);
+        Optional<LockCheck> cached = b.memo.get(key);
+        if (cached != null) return cached;
+        if (b.clientFailed) return Optional.empty();
+        Optional<LockCheck> res = client.check(paysId, start, end);
+        if (res.isEmpty()) b.clientFailed = true;
+        else b.memo.put(key, res);
+        return res;
+    }
+
     /** @throws AppException 409 PAYROLL_INPUT_LOCKED when a touched payroll month is locked for this actor. */
     public void requireOpen(Long paysId, LocalDate from, LocalDate to) {
         violation(paysId, from, to).ifPresent(msg -> {
@@ -48,7 +86,7 @@ public class PayrollInputGuard {
         LocalDate start = from;
         if (end.isBefore(start)) { LocalDate t = start; start = end; end = t; }
 
-        Optional<LockCheck> res = client.check(paysId, start, end);
+        Optional<LockCheck> res = lookup(paysId, start, end);
         if (res.isEmpty() || !res.get().locked()) return Optional.empty();
         LockCheck check = res.get();
 

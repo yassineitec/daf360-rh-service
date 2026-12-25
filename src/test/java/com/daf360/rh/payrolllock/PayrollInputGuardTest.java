@@ -115,4 +115,47 @@ class PayrollInputGuardTest {
         when(client.check(1L, FROM, TO)).thenReturn(Optional.of(locked("CLOSED", "m")));
         assertThat(guard.violation(1L, FROM, TO)).contains("m");
     }
+
+    @Test
+    void batch_sameRange_callsPayrollOnce() {
+        actor("RESPONSE_LEAVE");
+        when(client.check(1L, FROM, TO)).thenReturn(Optional.of(new LockCheck(1L, List.of(), false, null, null)));
+        guard.beginBatch();
+        try {
+            guard.requireOpen(1L, FROM, TO);
+            guard.requireOpen(1L, FROM, TO);
+            guard.requireOpen(1L, FROM, TO);
+        } finally { guard.endBatch(); }
+        verify(client, times(1)).check(1L, FROM, TO);
+        // outside the batch: no memo any more
+        guard.requireOpen(1L, FROM, TO);
+        verify(client, times(2)).check(1L, FROM, TO);
+    }
+
+    @Test
+    void batch_afterAFailure_noFurtherCalls_failOpen() {
+        when(client.check(any(), any(), any())).thenReturn(Optional.empty());
+        guard.beginBatch();
+        try {
+            assertThatCode(() -> {
+                guard.requireOpen(1L, FROM, TO);
+                guard.requireOpen(1L, FROM, TO);
+                guard.requireOpen(1L, FROM.plusDays(10), TO.plusDays(10));
+            }).doesNotThrowAnyException();
+        } finally { guard.endBatch(); }
+        verify(client, times(1)).check(any(), any(), any());
+    }
+
+    @Test
+    void batch_cachedLock_stillRespectsBypassPerActor() {
+        when(client.check(1L, FROM, TO)).thenReturn(Optional.of(locked("DEADLINE_PASSED", "m")));
+        guard.beginBatch();
+        try {
+            actor("RESPONSE_LEAVE");
+            assertThatThrownBy(() -> guard.requireOpen(1L, FROM, TO)).isInstanceOf(AppException.class);
+            actor("PAYROLL_BYPASS_INPUT_DEADLINE");
+            assertThatCode(() -> guard.requireOpen(1L, FROM, TO)).doesNotThrowAnyException();
+        } finally { guard.endBatch(); }
+        verify(client, times(1)).check(1L, FROM, TO);
+    }
 }
