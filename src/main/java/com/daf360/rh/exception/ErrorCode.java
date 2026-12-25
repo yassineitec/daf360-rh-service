@@ -104,6 +104,8 @@ public enum ErrorCode {
     INTERN_QUESTION_SET_INVALID     (HttpStatus.BAD_REQUEST,              "Questionnaire invalide"),
     INTERN_QUESTION_SET_CONFLICT    (HttpStatus.CONFLICT,                 "Un questionnaire actif existe déjà pour ce public, ce type et ce département"),
     INTERN_QUESTIONNAIRE_INCOMPLETE (HttpStatus.BAD_REQUEST,              "Questionnaire incomplet"),
+    /** A payroll month touched by the write is closed or past its input deadline (payroll closure step 2). */
+    PAYROLL_INPUT_LOCKED            (HttpStatus.CONFLICT,                 "Saisie verrouillée pour ce mois de paie"),
     FORBIDDEN                       (HttpStatus.FORBIDDEN,                "Accès refusé"),
     INTERNAL_ERROR                  (HttpStatus.INTERNAL_SERVER_ERROR,    "Erreur interne — veuillez réessayer");
 
