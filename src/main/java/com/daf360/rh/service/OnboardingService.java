@@ -675,11 +675,18 @@ public class OnboardingService {
          * AND keeps their failures off this transaction.
          */
         final EmployeeProfile onboarded = saved;
+        // Each step guarded on its own: the onboarding is committed by now, so nothing here may
+        // reach the HTTP call (a 500 there left the candidate HIRED and every retry got a 422),
+        // and one failing step must not skip the next ones.
         afterCommit(() -> {
-            createLifecycleContract(onboarded, candidate, dto, hrOfficerId);
-            linkContractDocument(onboarded, dto, hrOfficerId);
-            cvHandover.linkToProfile(onboarded.getId(), candidateId, hrOfficerId);   // V166
-            sideEffects.seedItAssets(prov.getId(), candidateId, hrOfficerId);
+            runSideEffect("contract", candidateId,
+                    () -> createLifecycleContract(onboarded, candidate, dto, hrOfficerId));
+            runSideEffect("signed contract PDF", candidateId,
+                    () -> linkContractDocument(onboarded, dto, hrOfficerId));
+            runSideEffect("CV", candidateId,
+                    () -> cvHandover.linkToProfile(onboarded.getId(), candidateId, hrOfficerId));   // V166
+            runSideEffect("IT assets", candidateId,
+                    () -> sideEffects.seedItAssets(prov.getId(), candidateId, hrOfficerId));
         });
 
         // STEP 8 — Audit log (hrOfficerId is null when the request carries no valid JWT)
@@ -713,6 +720,16 @@ public class OnboardingService {
      * commit — the completion notification. {@code @Async} alone does not give that: it
      * leaves the transaction immediately and fires regardless of the outcome.
      */
+    /** Runs one after-commit side-effect; a failure is logged, never thrown. */
+    private void runSideEffect(String what, Long candidateId, Runnable step) {
+        try {
+            step.run();
+        } catch (Exception ex) {
+            log.warn("Onboarding side-effect '{}' failed for candidateId={} — onboarding itself is complete.",
+                    what, candidateId, ex);
+        }
+    }
+
     private void afterCommit(Runnable action) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             action.run();
@@ -1072,14 +1089,7 @@ public class OnboardingService {
             return;
         }
         // The list id (or CDI): the contract stores it and applies its nature's rules.
-        String contractTypeCode = contractTypeBridge.resolveContractTypeRef(
-                candidate.getEmploymentTypeId());
-        if (contractTypeCode == null) {
-            log.warn("No contract type resolvable for candidate {} (employmentTypeId={}) — "
-                     + "no lifecycle contract created, so its préavis has nowhere to live.",
-                    candidate.getId(), candidate.getEmploymentTypeId());
-            return;
-        }
+        String contractTypeCode = resolveOnboardingContractType(profile, candidate);
 
         CreateContractRequest req = new CreateContractRequest();
         req.setEmployeeProfileId(profile.getId());
@@ -1106,6 +1116,29 @@ public class OnboardingService {
     }
 
     /** Turns the contract PDF staged against the candidate into a document on the profile. */
+    /**
+     * The contract type of the onboarding contract — the same one as the profile.
+     *
+     * The contract used to take candidate.employment_type_id, which on older candidates points
+     * at the former EMPLOYMENT_TYPE list: toStored then rejected it (not a CONTRACT_TYPE row)
+     * and the contract was never created, while the profile showed the type RH had just
+     * confirmed on the wizard. Order: the profile's type (the wizard's choice), then the
+     * candidate's only if it is a real CONTRACT_TYPE row, then CDI.
+     */
+    private String resolveOnboardingContractType(EmployeeProfile profile, Candidate candidate) {
+        Long paysId = candidate.getPaysId();
+        Long fromProfile = contractTypeRefs.idOf(profile.getContractTypeId(), paysId);
+        if (fromProfile != null) return String.valueOf(fromProfile);
+        if (candidate.getEmploymentTypeId() != null) {
+            Long fromCandidate = contractTypeRefs.idOf(String.valueOf(candidate.getEmploymentTypeId()), paysId);
+            if (fromCandidate != null) return String.valueOf(fromCandidate);
+            log.warn("Candidate {} employmentTypeId={} is not a CONTRACT_TYPE value and the profile has "
+                     + "no contract type — onboarding contract created as {}.",
+                    candidate.getId(), candidate.getEmploymentTypeId(), com.daf360.rh.lists.ContractTypeRefs.DEFAULT_NATURE);
+        }
+        return com.daf360.rh.lists.ContractTypeRefs.DEFAULT_NATURE;
+    }
+
     private void linkContractDocument(EmployeeProfile profile, CompleteProfileRequest dto,
                                       Long hrOfficerId) {
         if (dto.getContractDocumentUrl() == null || dto.getContractDocumentUrl().isBlank()) return;

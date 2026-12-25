@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
 /**
  * The three side-effects of {@code OnboardingService.completeEmployeeProfile} that are
@@ -43,6 +44,15 @@ import org.springframework.transaction.annotation.Transactional;
  * commit a hire whose contract failed. The propagation belongs to this call path, not to those
  * services, so it is declared here.
  *
+ * <p><b>Why each catch calls {@link #rollbackQuietly()}.</b> The callees are {@code REQUIRED}:
+ * they JOIN the {@code REQUIRES_NEW} transaction opened here, and a failure inside them marks
+ * it rollback-only before the catch runs. Swallowing the exception then made the commit of
+ * that transaction throw {@code UnexpectedRollbackException} — out of the after-commit hook,
+ * up to the HTTP call: a 500 for an onboarding that HAD committed (candidate already HIRED, so
+ * every retry got a 422), and the steps after it (signed PDF, CV, IT ledger) never ran.
+ * Marking the transaction rollback-only from its own boundary makes that commit a silent
+ * rollback.
+ *
  * <p>Each method returns {@code true} on success and logs the full throwable on failure. The
  * throwable, not {@code ex.getMessage()}: the message alone is what made the original incident
  * impossible to diagnose from the logs.
@@ -74,6 +84,7 @@ public class OnboardingSideEffects {
         } catch (Exception ex) {
             log.warn("Could not create the lifecycle contract for profile {} during onboarding"
                      + " — the profile is complete but has no contract row.", profile.getId(), ex);
+            rollbackQuietly();
             return false;
         }
     }
@@ -87,6 +98,7 @@ public class OnboardingSideEffects {
         } catch (Exception ex) {
             // The file is on disk either way; losing the row is recoverable by re-uploading.
             log.warn("Could not attach the signed contract to profile {}", profileId, ex);
+            rollbackQuietly();
             return false;
         }
     }
@@ -104,7 +116,17 @@ public class OnboardingSideEffects {
             return true;
         } catch (Exception ex) {
             log.warn("IT asset ledger seeding failed for candidateId={}", candidateId, ex);
+            rollbackQuietly();
             return false;
+        }
+    }
+
+    /** Rolls back this side-effect's own transaction without an UnexpectedRollbackException. */
+    private static void rollbackQuietly() {
+        try {
+            TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+        } catch (Exception ignored) {
+            // No transaction bound (direct call, test): nothing to roll back.
         }
     }
 }
