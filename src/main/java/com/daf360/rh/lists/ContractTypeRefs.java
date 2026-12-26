@@ -131,6 +131,16 @@ public class ContractTypeRefs {
                         .thenComparing(ConfigurableListValue::getId));
     }
 
+    /**
+     * Every contract type an entity offers — its own values and the shared ones (pays NULL),
+     * active or not, in list order. What Listes configurables › Type de contrat shows.
+     */
+    public java.util.List<ConfigurableListValue> valuesOf(Long paysId) {
+        return valueRepo.findByListTypeIdOrderBySortOrderAscLabelFrAsc(listTypeId()).stream()
+                .filter(v -> v.getPaysId() == null || Objects.equals(v.getPaysId(), paysId))
+                .toList();
+    }
+
     /** configurable_list_types.id of CONTRACT_TYPE. */
     public Long listTypeId() {
         return typeRepo.findByCode(LIST_CODE)

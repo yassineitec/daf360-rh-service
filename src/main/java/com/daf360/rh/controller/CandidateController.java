@@ -280,7 +280,7 @@ public class CandidateController {
     private static final String CANDIDATE_TRAIL_READERS =
             "hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','RH_HIRE_CANDIDATE',"
             + "'ACCEPT_REJECT_CANDIDATE','RH_MANAGE_INTERVIEWS','RH_VALIDATE_INTERVIEW','RH_VIEW_INTERVIEW_REPORTS',"
-            + "'HR_UPDATE_PROFILE','ADMIN_ROLES')";
+            + "'HR_UPDATE_PROFILE','ADMIN_ROLES','APPROVE_HIRING_COST')";
 
     @GetMapping("/{id}/history")
     @PreAuthorize(CANDIDATE_TRAIL_READERS)

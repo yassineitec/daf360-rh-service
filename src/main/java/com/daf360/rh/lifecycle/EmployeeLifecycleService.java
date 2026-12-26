@@ -28,10 +28,20 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class EmployeeLifecycleService {
 
-    private static final List<String> TERMINAL_STATUSES = List.of(
+    /**
+     * Statuses that end a contract: it stops being active (no alert, no « Décider ») and
+     * stays in the history. CONVERSION_CDI is one since 2026-11-30 — a CDD/CIVP converted to
+     * CDI is closed, the new CDI carries on. The three détachement exits likewise.
+     */
+    static final List<String> TERMINAL_STATUSES = List.of(
         "INACTIF", "FIN_CONTRAT", "FIN_STAGE", "FIN_MISSION",
-        "RESILIATION", "RETRAITE", "RUPTURE_PE"
+        "RESILIATION", "RETRAITE", "RUPTURE_PE",
+        "CONVERSION_CDI", "RETOUR_ENTITE_A", "INTEGRATION_DEFINITIVE", "RUPTURE_ACCORD",
+        "ANNULE"
     );
+
+    /** Author recorded when the system acts on its own (automatic start). */
+    static final String AUTO_START_COMMENT = "Démarrage automatique à la date de début du contrat.";
 
 
     private static final String EMPLOYEE_NAME_SQL =
@@ -51,6 +61,8 @@ public class EmployeeLifecycleService {
     private final com.daf360.rh.notification.NotificationRoutingService notificationRoutingService;
     /** CIVP → CDI: the conversion must rest on an approved request (V119). */
     private final CdiConversionService               cdiConversionService;
+    /** The signed contract a CDI / CDD / CIVP needs before it starts (V171). */
+    private final EmployeeDocumentRepository         documentRepo;
     private final JdbcTemplate                       jdbc;
     private final ObjectMapper                       objectMapper;
 
@@ -81,36 +93,87 @@ public class EmployeeLifecycleService {
         return doCreateContract(dto, createdBy);
     }
 
-    private ContractDetailDto doCreateContract(CreateContractRequest dto, Long createdBy) {
-        EmployeeProfile profile = profileRepo.findById(dto.getEmployeeProfileId())
-            .orElseThrow(() -> new BusinessRuleException("D3-95", "Collaborateur introuvable."));
+    /** Natures whose contract is always « à durée déterminée ». */
+    private static final java.util.Set<String> NEEDS_END_DATE = java.util.Set.of("CDD", "CIVP", "STAGE", "DETACHEMENT");
 
+    /**
+     * Would this contract be accepted? Throws the same refusals as its creation (type, rules of
+     * the country, CIVP limits, détachement), plus a missing end date, and writes nothing.
+     *
+     * <p>For the onboarding: it creates the contract after its own commit, where a refusal can
+     * only be logged — RH saw « dossier complété » and an employee without contract. Checking
+     * first tells RH what is wrong while the wizard is still open.
+     *
+     * @param profile the employee as it will be saved; may not have an id yet
+     */
+    public void checkCreatable(CreateContractRequest dto, EmployeeProfile profile) {
+        CreationCheck check = checkCreation(dto, profile);
+        if (NEEDS_END_DATE.contains(check.nature()) && dto.getDateFinPrevue() == null) {
+            throw new BusinessRuleException("D3-95",
+                "La date de fin de contrat est obligatoire pour ce type de contrat.");
+        }
+        if (dto.getDateFinPrevue() != null && dto.getDateDebut() != null
+                && !dto.getDateFinPrevue().isAfter(dto.getDateDebut())) {
+            throw new BusinessRuleException("D3-95",
+                "La date de fin de contrat doit être postérieure à la date de début.");
+        }
+    }
+
+    /** What the creation checks resolve, reused to build the contract. */
+    private record CreationCheck(String contractTypeId, String nature, ContractTypeConfig config,
+                                 EmployeeContract detachementOrigin) {}
+
+    private CreationCheck checkCreation(CreateContractRequest dto, EmployeeProfile profile) {
         // dto.contractTypeCode is a CONTRACT_TYPE code (CDI…) or list id; the contract stores the
         // id, and every rule below follows the value's nature (a « contrat » set to CDI → CDI rules).
         String contractTypeId = contractTypeRefs.toStored(dto.getContractTypeCode(), dto.getPaysId());
         String nature = contractTypeRefs.natureOf(contractTypeId, dto.getPaysId());
 
         ContractTypeConfig config = configRepo
-            .findForNature(dto.getPaysId(), nature)
+            .findForType(dto.getPaysId(), contractTypeId, nature)
             .orElseThrow(() -> new BusinessRuleException("D3-95",
                 "Configuration de contrat introuvable pour ce pays et type de contrat."));
-
-        String initialStatus = switch (nature) {
-            case "STAGE"     -> "CONVENTION_SIGNEE";
-            case "FREELANCE" -> "SOURCING_PRESTATAIRE";
-            default          -> "RECRUTEMENT";
-        };
 
         if ("CIVP".equals(nature)) {
             validateCIVPEligibility(profile, dto, config);
         }
 
+        EmployeeContract detachementOrigin = "DETACHEMENT".equals(nature)
+            ? validateDetachement(profile, dto) : null;
+
+        return new CreationCheck(contractTypeId, nature, config, detachementOrigin);
+    }
+
+    private ContractDetailDto doCreateContract(CreateContractRequest dto, Long createdBy) {
+        EmployeeProfile profile = profileRepo.findById(dto.getEmployeeProfileId())
+            .orElseThrow(() -> new BusinessRuleException("D3-95", "Collaborateur introuvable."));
+
+        CreationCheck check = checkCreation(dto, profile);
+        String contractTypeId = check.contractTypeId();
+        String nature = check.nature();
+        ContractTypeConfig config = check.config();
+        EmployeeContract detachementOrigin = check.detachementOrigin();
+
+        // Where each nature enters its process (spec « Cycle de vie », 2026-11-30):
+        //   CDI/CDD/CIVP  Recrutement — then Période d'essai (or Actif) at signature: see
+        //                 startIfDue below, which starts it now when its start date has come.
+        //   STAGE         Candidature (RECRUTEMENT) until the tripartite convention is signed.
+        //   FREELANCE     Sourcing prestataire — the contrat de prestation is a later step.
+        //   DETACHEMENT   Accord de détachement — creating it IS registering the agreement.
+        String initialStatus = switch (nature) {
+            case "STAGE"       -> Boolean.TRUE.equals(dto.getStageConventionSignee()) ? "CONVENTION_SIGNEE" : "RECRUTEMENT";
+            case "FREELANCE"   -> "SOURCING_PRESTATAIRE";
+            case "DETACHEMENT" -> "ACCORD_DETACHEMENT";
+            default            -> "RECRUTEMENT";
+        };
+
         if ("CDD".equals(nature) && dto.getCddContratParentId() != null) {
             EmployeeContract parent = contractRepo.findById(dto.getCddContratParentId())
                 .orElseThrow(() -> new BusinessRuleException("D3-97", "Contrat CDD parent introuvable."));
-            if (parent.getCddRenouvellementCount() >= 1) {
+            int max = config.getCddMaxRenewals() != null ? config.getCddMaxRenewals() : 1;
+            if (parent.getCddRenouvellementCount() != null && parent.getCddRenouvellementCount() >= max) {
                 throw new BusinessRuleException("D3-97",
-                    "Un CDD ne peut être renouvelé qu'une seule fois.");
+                    "Ce CDD a déjà atteint le nombre maximal de renouvellements (" + max + ").");
             }
         }
 
@@ -118,7 +181,7 @@ public class EmployeeLifecycleService {
         // one: it is the agreed date, and the trial-end alert must announce that one.
         LocalDate trialEnd = dto.isNoTrialPeriod() ? null
             : dto.getDateFinPeriodeEssai() != null ? dto.getDateFinPeriodeEssai()
-            : calculateTrialEndDate(dto.getDateDebut(), nature, dto.isManagerProfile(), config);
+            : calculateTrialEndDate(dto.getDateDebut(), dto.getDateFinPrevue(), nature, dto.isManagerProfile(), config);
 
         ResolvedNotice notice = resolveNoticePeriod(dto, profile);
 
@@ -141,12 +204,19 @@ public class EmployeeLifecycleService {
             .freelanceTjm(dto.getFreelanceTjm())
             .freelanceDevise(dto.getFreelanceDevise() != null ? dto.getFreelanceDevise() : "EUR")
             .freelanceSociete(dto.getFreelanceSociete())
-            .detachementEntiteOrigineId(dto.getDetachementEntiteOrigineId())
+            .detachementEntiteOrigineId(detachementOrigin != null && dto.getDetachementEntiteOrigineId() == null
+                ? detachementOrigin.getPaysId() : dto.getDetachementEntiteOrigineId())
             .detachementEntiteAccueilId(dto.getDetachementEntiteAccueilId())
-            .detachementRetourPrevu(dto.getDetachementRetourPrevu())
+            .detachementRetourPrevu(dto.getDetachementRetourPrevu() != null ? dto.getDetachementRetourPrevu()
+                : detachementOrigin != null ? dto.getDateFinPrevue() : null)
+            .detachementOrigineContractId(detachementOrigin != null ? detachementOrigin.getId() : null)
             .isActive(true)
             .createdBy(createdBy)
             .build();
+        // Détachement: « durée déterminée » — the planned return is its end date.
+        if (detachementOrigin != null && contract.getDateFinPrevue() == null) {
+            contract.setDateFinPrevue(contract.getDetachementRetourPrevu());
+        }
 
         if (dto.getCddContratParentId() != null) {
             contractRepo.findById(dto.getCddContratParentId())
@@ -157,14 +227,212 @@ public class EmployeeLifecycleService {
 
         logTransition(contract, null, initialStatus, "CREATE_CONTRACT", createdBy, null, null);
 
-        profile.setCurrentContractId(contract.getId());
-        profile.setLifecycleStatusCode(initialStatus);
-        profileRepo.save(profile);
+        // A détachement keeps the original contract as the employee's contract (« maintien du
+        // contrat d'origine »): it is a second, complementary contract, never the current one.
+        if (detachementOrigin == null) {
+            profile.setCurrentContractId(contract.getId());
+            profile.setLifecycleStatusCode(initialStatus);
+            profileRepo.save(profile);
+        }
+
+        // A contract whose start date has come starts right away; a future one is started by
+        // ContractStartJob on its start date, or by RH (« Démarrer »). A CDI / CDD / CIVP never
+        // starts here: its signed contract is attached afterwards (attachSignedContract).
+        startIfDue(contract, createdBy, LocalDate.now(), "Démarrage à la signature du contrat.");
 
         // No alert planning here any more: LifecycleAlertJob derives due alerts from the
         // contract's dates on every run.
 
         return mapToDetailDto(contract);
+    }
+
+    /**
+     * Détachement inter-entités — « le collaborateur est déjà actif dans l'entité d'origine »:
+     * there must be a running contract to attach the détachement to, no other détachement in
+     * progress, and a host entity different from the origin.
+     *
+     * @return the original contract
+     */
+    EmployeeContract validateDetachement(EmployeeProfile profile, CreateContractRequest dto) {
+        List<EmployeeContract> active = contractRepo.findByEmployeeProfileIdOrderByCreatedAtDesc(profile.getId())
+            .stream().filter(c -> Boolean.TRUE.equals(c.getIsActive())).toList();
+        if (active.stream().anyMatch(c -> "DETACHEMENT".equals(natureOf(c)))) {
+            throw new BusinessRuleException("D3-99",
+                "Un détachement est déjà en cours pour ce collaborateur.");
+        }
+        EmployeeContract origin = active.stream()
+            .filter(c -> List.of("ACTIF", "RENOUVELLEMENT_CDD", "SUSPENDU").contains(c.getCurrentStatusCode()))
+            .findFirst()
+            .orElseThrow(() -> new BusinessRuleException("D3-99",
+                "Un détachement suppose un collaborateur actif dans son entité d'origine : "
+                + "aucun contrat actif (hors période d'essai) n'a été trouvé."));
+        Long originPays = dto.getDetachementEntiteOrigineId() != null ? dto.getDetachementEntiteOrigineId() : origin.getPaysId();
+        if (dto.getDetachementEntiteAccueilId() == null) {
+            throw new BusinessRuleException("D3-99", "L'entité d'accueil du détachement est obligatoire.");
+        }
+        if (dto.getDetachementEntiteAccueilId().equals(originPays)) {
+            throw new BusinessRuleException("D3-99",
+                "L'entité d'accueil doit être différente de l'entité d'origine.");
+        }
+        if (dto.getDateFinPrevue() == null && dto.getDetachementRetourPrevu() == null) {
+            throw new BusinessRuleException("D3-99",
+                "Un détachement est à durée déterminée : la date de retour prévue est obligatoire.");
+        }
+        return origin;
+    }
+
+    // ── Start (Recrutement → Période d'essai / Actif, and each nature's equivalent) ──
+
+    /**
+     * The status a waiting contract enters when it starts, or null when it does not start
+     * by itself (a stage without convention, a freelance without contrat de prestation…).
+     */
+    public String startTarget(EmployeeContract c) {
+        String status = c.getCurrentStatusCode();
+        return switch (natureOf(c)) {
+            case "CDI", "CDD", "CIVP" -> "RECRUTEMENT".equals(status) ? (hasTrial(c) ? "PERIODE_ESSAI" : "ACTIF") : null;
+            case "STAGE"              -> "CONVENTION_SIGNEE".equals(status) ? "STAGE_ACTIF" : null;
+            case "FREELANCE"          -> "CONTRAT_PRESTATION".equals(status) ? "MISSION_ACTIVE" : null;
+            case "DETACHEMENT"        -> "ACCORD_DETACHEMENT".equals(status) ? "DETACHEMENT_ACTIF" : null;
+            default                   -> null;
+        };
+    }
+
+    private static boolean hasTrial(EmployeeContract c) {
+        LocalDate end = c.getDateFinPeriodeEssai();
+        return end != null && (c.getDateDebut() == null || end.isAfter(c.getDateDebut()));
+    }
+
+    private static String startActionCode(String target) {
+        return switch (target) {
+            case "STAGE_ACTIF"       -> "START_STAGE";
+            case "MISSION_ACTIVE"    -> "START_MISSION";
+            case "DETACHEMENT_ACTIF" -> "START_DETACHMENT";
+            default                  -> "START_CONTRACT";
+        };
+    }
+
+    /** Natures whose signed contract is required before the start (user decision, 2026-12-26). */
+    private static final Set<String> SIGNATURE_REQUIRED = Set.of("CDI", "CDD", "CIVP");
+
+    /**
+     * A CDI / CDD / CIVP still waiting to start and without its signed contract. Nothing starts
+     * it then: not RH, not the start job, not the creation. A deleted document does not count.
+     * Stages, freelances and détachements have their own signature steps.
+     */
+    public boolean awaitsSignature(EmployeeContract c) {
+        if (!SIGNATURE_REQUIRED.contains(natureOf(c)) || !"RECRUTEMENT".equals(c.getCurrentStatusCode())) return false;
+        return c.getSignedDocumentId() == null
+            || documentRepo.findById(c.getSignedDocumentId())
+                .filter(d -> !Boolean.TRUE.equals(d.getIsDeleted())).isEmpty();
+    }
+
+    /**
+     * The process steps RH can take now. SIGN_CONTRACT only while it is of use: once the start
+     * date has come, « Démarrer » takes the signed contract itself. CANCEL_CONTRACT only while
+     * the contract is unsigned: a signed one is broken, not cancelled.
+     */
+    List<ContractProcessAction> availableActions(EmployeeContract c) {
+        boolean unsigned = awaitsSignature(c);
+        boolean signable = unsigned
+            && (c.getDateDebut() == null || c.getDateDebut().isAfter(LocalDate.now()));
+        return ContractProcessAction.available(natureOf(c), c.getCurrentStatusCode()).stream()
+            .filter(a -> a != ContractProcessAction.SIGN_CONTRACT || signable)
+            .filter(a -> a != ContractProcessAction.CANCEL_CONTRACT || unsigned)
+            .toList();
+    }
+
+    /**
+     * Records the signed contract and starts the contract when its start date has come (else
+     * ContractStartJob does, on that date). No effect on a contract that needs no signature or
+     * has one. Unsecured like {@link #applyTransition}: the callers are guarded.
+     */
+    public ContractDetailDto attachSignedContract(Long contractId, Long documentId, Long by, String commentaire) {
+        EmployeeContract c = contractRepo.findById(contractId)
+            .orElseThrow(() -> new BusinessRuleException("D3-96", "Contrat introuvable."));
+        if (!awaitsSignature(c)) return mapToDetailDto(c);
+        recordSignature(c, documentId, by, commentaire);
+        startIfDue(c, by, LocalDate.now(), "Démarrage à la date de début (contrat signé joint).");
+        return mapToDetailDto(c);
+    }
+
+    /** Links the document and logs it; the status does not change. */
+    void recordSignature(EmployeeContract c, Long documentId, Long by, String commentaire) {
+        c.setSignedDocumentId(documentId);
+        c.setUpdatedAt(OffsetDateTime.now());
+        contractRepo.save(c);
+        logTransition(c, c.getCurrentStatusCode(), c.getCurrentStatusCode(),
+            ContractProcessAction.SIGN_CONTRACT.name(), by, commentaire, "document " + documentId);
+    }
+
+    private static final String SIGNATURE_MISSING =
+        "Le contrat signé doit être joint avant de démarrer le contrat.";
+
+    /**
+     * Starts a waiting contract now, whatever its start date (RH: « Démarrer »). Logged like
+     * any transition; the profile follows when it is the employee's current contract.
+     * Security: the callers are guarded (process action endpoint, creation, start job).
+     */
+    public ContractDetailDto startContract(EmployeeContract c, Long by, String commentaire) {
+        if (Boolean.TRUE.equals(c.getDossierLocked()) || !Boolean.TRUE.equals(c.getIsActive())) {
+            throw new BusinessRuleException("D3-104", "Ce contrat n'est plus actif.");
+        }
+        String target = startTarget(c);
+        if (target == null) {
+            throw new BusinessRuleException("D3-96",
+                "Ce contrat ne peut pas être démarré depuis le statut " + c.getCurrentStatusCode() + ".");
+        }
+        if (awaitsSignature(c)) {
+            throw new BusinessRuleException("D3-96", SIGNATURE_MISSING);
+        }
+        if ("STAGE_ACTIF".equals(target)) c.setStageConventionSignee(true);
+        ContractDetailDto result = applyTransition(c, target, startActionCode(target), by, commentaire, null, null, null);
+
+        profileRepo.findById(c.getEmployeeProfile().getId())
+            .filter(p -> isCurrentContractOf(p, c))
+            .ifPresent(p -> {
+                if ("PERIODE_ESSAI".equals(target)) {
+                    // Feeds the home « Fin de période d'essai » card.
+                    p.setIsOnProbation(true);
+                    p.setProbationEndDate(LifecycleAlertJob.effectiveTrialEnd(c));
+                } else {
+                    p.setIsOnProbation(false);
+                }
+                if (c.getDateFinPrevue() != null) p.setContractEndDate(c.getDateFinPrevue());
+                profileRepo.save(p);
+            });
+        return result;
+    }
+
+    /**
+     * Starts the contract when it has a start, its start date has come and it is not waiting
+     * for its signed contract. True when started.
+     */
+    public boolean startIfDue(EmployeeContract c, Long by, LocalDate today, String commentaire) {
+        if (startTarget(c) == null || c.getDateDebut() == null || c.getDateDebut().isAfter(today)) return false;
+        if (awaitsSignature(c)) return false;
+        startContract(c, by, commentaire);
+        return true;
+    }
+
+    /**
+     * ContractStartJob, one contract per call (one transaction each: a failure on one never
+     * rolls the others back). A détachement created before V169 sat in RECRUTEMENT, a status
+     * its state machine never knew: it joins the process at the agreement first.
+     */
+    public boolean startDueContract(Long contractId, LocalDate today) {
+        EmployeeContract c = contractRepo.findById(contractId).orElse(null);
+        if (c == null || !Boolean.TRUE.equals(c.getIsActive()) || Boolean.TRUE.equals(c.getDossierLocked())) return false;
+        if ("DETACHEMENT".equals(natureOf(c)) && "RECRUTEMENT".equals(c.getCurrentStatusCode())) {
+            applyTransition(c, "ACCORD_DETACHEMENT", "SIGN_DETACHMENT_AGREEMENT", null,
+                "Reprise : détachement créé avant la mise en place du processus.", null, null, null);
+        }
+        return startIfDue(c, null, today, AUTO_START_COMMENT);
+    }
+
+    /** Whether the profile points at this contract (or at none) — then it follows its status. */
+    private static boolean isCurrentContractOf(EmployeeProfile p, EmployeeContract c) {
+        return p.getCurrentContractId() == null || p.getCurrentContractId().equals(c.getId());
     }
 
     // ── Transition state ──────────────────────────────────────────────────────
@@ -189,32 +457,55 @@ public class EmployeeLifecycleService {
                 "Le dossier de ce collaborateur est verrouillé en lecture seule.");
         }
 
+        // The generic transition must not be a way around the signed contract.
+        if (List.of("PERIODE_ESSAI", "ACTIF").contains(dto.getNewStatus()) && awaitsSignature(contract)) {
+            throw new BusinessRuleException("D3-96", SIGNATURE_MISSING);
+        }
+
+        return applyTransition(contract, dto.getNewStatus(), dto.getActionCode(), triggeredBy,
+            dto.getCommentaire(), dto.getDocumentReference(), dto.getEndReasonCode(), null);
+    }
+
+    /**
+     * Carries out a transition already checked by the caller (state machine, lock, rules):
+     * status, end of an ending status, append-only log, profile, notification.
+     *
+     * <p>Public and unsecured on purpose — the start job and the process actions call it
+     * through the proxy; every caller is a guarded entry point.
+     *
+     * <p>The profile follows the contract only when it is the employee's current contract: a
+     * détachement (a second contract) no longer overwrites the status of the original one.
+     */
+    public ContractDetailDto applyTransition(EmployeeContract contract, String newStatus, String actionCode,
+                                             Long triggeredBy, String commentaire, String documentReference,
+                                             String endReasonCode, String metadata) {
         String previousStatus = contract.getCurrentStatusCode();
 
-        if (dto.getEndReasonCode() != null) {
-            contract.setEndReasonCode(dto.getEndReasonCode());
+        if (endReasonCode != null) {
+            contract.setEndReasonCode(endReasonCode);
         }
-        if (TERMINAL_STATUSES.contains(dto.getNewStatus())) {
+        if (TERMINAL_STATUSES.contains(newStatus)) {
             contract.setIsActive(false);
-            contract.setDateFinReelle(LocalDate.now());
-            if ("INACTIF".equals(dto.getNewStatus())) {
+            if (contract.getDateFinReelle() == null) contract.setDateFinReelle(LocalDate.now());
+            if ("INACTIF".equals(newStatus)) {
                 contract.setDossierLocked(true);
             }
         }
 
-        contract.setCurrentStatusCode(dto.getNewStatus());
+        contract.setCurrentStatusCode(newStatus);
         contract.setUpdatedAt(OffsetDateTime.now());
         contractRepo.save(contract);
 
-        logTransition(contract, previousStatus, dto.getNewStatus(),
-            dto.getActionCode(), triggeredBy, dto.getCommentaire(), dto.getDocumentReference());
+        logTransition(contract, previousStatus, newStatus, actionCode, triggeredBy, commentaire, documentReference, metadata);
 
-        profileRepo.findById(contract.getEmployeeProfile().getId()).ifPresent(p -> {
-            p.setLifecycleStatusCode(dto.getNewStatus());
-            profileRepo.save(p);
-        });
+        profileRepo.findById(contract.getEmployeeProfile().getId())
+            .filter(p -> isCurrentContractOf(p, contract))
+            .ifPresent(p -> {
+                p.setLifecycleStatusCode(newStatus);
+                profileRepo.save(p);
+            });
 
-        triggerTransitionNotifications(contract, previousStatus, dto.getNewStatus(), triggeredBy);
+        triggerTransitionNotifications(contract, previousStatus, newStatus, triggeredBy);
 
         return mapToDetailDto(contract);
     }
@@ -353,7 +644,17 @@ public class EmployeeLifecycleService {
             throw new BusinessRuleException("D3-97",
                 "La nouvelle date de fin doit être postérieure au " + currentEnd + ".");
         }
-        ContractTypeConfig config = configRepo.findForNature(contract.getPaysId(), nature).orElse(null);
+        // Détachement: « renouvellement de l'accord bilatéral avant terme », while it runs.
+        if ("DETACHEMENT".equals(nature)) {
+            if (!"DETACHEMENT_ACTIF".equals(contract.getCurrentStatusCode())) {
+                throw new BusinessRuleException("D3-97", "Seul un détachement actif peut être renouvelé.");
+            }
+            if (LocalDate.now().isAfter(currentEnd)) {
+                throw new BusinessRuleException("D3-97",
+                    "L'accord de détachement doit être renouvelé avant son terme (" + currentEnd + ").");
+            }
+        }
+        ContractTypeConfig config = configRepo.findForType(contract.getPaysId(), contract.getContractTypeId(), nature).orElse(null);
         Integer maxMonths = config == null ? null : switch (nature) {
             case "CIVP"  -> config.getCivpMaxDurationMonths()  != null ? config.getCivpMaxDurationMonths()  : 12;
             case "STAGE" -> config.getStageMaxDurationMonths() != null ? config.getStageMaxDurationMonths() : 6;
@@ -370,6 +671,7 @@ public class EmployeeLifecycleService {
 
         LocalDate previousEnd = contract.getDateFinPrevue();
         contract.setDateFinPrevue(newEnd);
+        if ("DETACHEMENT".equals(nature)) contract.setDetachementRetourPrevu(newEnd);
         contract.setUpdatedAt(OffsetDateTime.now());
         contractRepo.save(contract);
 
@@ -394,32 +696,52 @@ public class EmployeeLifecycleService {
         if (!"CDD".equals(natureOf(contract))) {
             throw new BusinessRuleException("D3-97", "Ce contrat n'est pas un CDD.");
         }
-        if (contract.getCddRenouvellementCount() >= 1) {
+        if (Boolean.TRUE.equals(contract.getDossierLocked()) || !Boolean.TRUE.equals(contract.getIsActive())) {
+            throw new BusinessRuleException("D3-104", "Ce contrat n'est plus actif.");
+        }
+        // A renewed CDD (RENOUVELLEMENT_CDD) is still a running CDD: it can be renewed again
+        // while it stays under the country's maximum (spec default: 1).
+        if (!List.of("ACTIF", "RENOUVELLEMENT_CDD").contains(contract.getCurrentStatusCode())) {
             throw new BusinessRuleException("D3-97",
-                "Ce CDD a déjà été renouvelé une fois. Un seul renouvellement est autorisé.");
+                "Seul un CDD en cours (actif ou déjà renouvelé) peut être renouvelé.");
+        }
+        int done = contract.getCddRenouvellementCount() != null ? contract.getCddRenouvellementCount() : 0;
+        int max  = cddMaxRenewals(contract);
+        if (done >= max) {
+            throw new BusinessRuleException("D3-97",
+                "Ce CDD a déjà été renouvelé " + done + " fois : maximum atteint (" + max
+                + " — Listes configurables › Type de contrat).");
         }
         if (contract.getDateFinPrevue() != null
                 && LocalDate.now().isAfter(contract.getDateFinPrevue())) {
             throw new BusinessRuleException("D3-97",
                 "Le renouvellement doit être formalisé avant la date de terme initiale.");
         }
+        if (dto.getNewDateFin() == null
+                || (contract.getDateFinPrevue() != null && !dto.getNewDateFin().isAfter(contract.getDateFinPrevue()))) {
+            throw new BusinessRuleException("D3-97",
+                "La nouvelle date de fin doit être postérieure au " + contract.getDateFinPrevue() + ".");
+        }
 
+        String previousStatus = contract.getCurrentStatusCode();
         LocalDate previousCddEnd = contract.getDateFinPrevue();
         contract.setDateFinPrevue(dto.getNewDateFin());
-        contract.setCddRenouvellementCount(1);
+        contract.setCddRenouvellementCount(done + 1);
         contract.setCurrentStatusCode("RENOUVELLEMENT_CDD");
         contract.setUpdatedAt(OffsetDateTime.now());
         contractRepo.save(contract);
 
-        logTransition(contract, "ACTIF", "RENOUVELLEMENT_CDD",
+        logTransition(contract, previousStatus, "RENOUVELLEMENT_CDD",
             "RENEWAL_CDD", renewedBy, dto.getCommentaire(), null,
             dateMove(previousCddEnd, dto.getNewDateFin()));
 
-        profileRepo.findById(contract.getEmployeeProfile().getId()).ifPresent(p -> {
-            p.setLifecycleStatusCode("RENOUVELLEMENT_CDD");
-            p.setContractEndDate(dto.getNewDateFin());
-            profileRepo.save(p);
-        });
+        profileRepo.findById(contract.getEmployeeProfile().getId())
+            .filter(p -> isCurrentContractOf(p, contract))
+            .ifPresent(p -> {
+                p.setLifecycleStatusCode("RENOUVELLEMENT_CDD");
+                p.setContractEndDate(dto.getNewDateFin());
+                profileRepo.save(p);
+            });
 
         // The new end date is a new alert occurrence (the ledger is keyed by target date), so
         // LifecycleAlertJob announces it without anything to plan here.
@@ -444,26 +766,63 @@ public class EmployeeLifecycleService {
             throw new BusinessRuleException("D3-97", "Seul un CDD ou un CIVP peut être converti en CDI.");
         }
         CdiConversionRequest approved = "CIVP".equals(nature) ? cdiConversionService.requireApproved(contractId) : null;
+        LocalDate cdiStart = dto.getCdiStartDate();
+        if (cdiStart != null && cdd.getDateDebut() != null && cdiStart.isBefore(cdd.getDateDebut())) {
+            throw new BusinessRuleException("D3-97",
+                "Le CDI ne peut pas commencer avant le contrat qu'il remplace (" + cdd.getDateDebut() + ").");
+        }
 
+        // The old contract is CLOSED, not left running: CONVERSION_CDI is terminal, so it turns
+        // inactive (no expiry alert, no « Décider ») and stays in the history. It ends the day
+        // before the CDI starts. No indemnité de précarité is due on a conversion.
         transitionState(contractId,
             TransitionRequest.builder()
                 .newStatus("CONVERSION_CDI")
                 .actionCode("CONVERT_TO_CDI")
-                .commentaire("Conversion en CDI")
+                .commentaire(dto.getCommentaire() != null && !dto.getCommentaire().isBlank()
+                    ? "Conversion en CDI — " + dto.getCommentaire().trim() : "Conversion en CDI")
                 .build(),
             convertedBy);
+        if (cdiStart != null) {
+            LocalDate last = cdiStart.minusDays(1);
+            cdd.setDateFinReelle(cdd.getDateDebut() != null && last.isBefore(cdd.getDateDebut()) ? cdd.getDateDebut() : last);
+            contractRepo.save(cdd);
+        }
 
+        // The CDI's trial starts from zero (spec): computed from the CDI rules. It starts now
+        // when its start date has come, else on that date (ContractStartJob).
         CreateContractRequest cdiRequest = new CreateContractRequest();
         cdiRequest.setEmployeeProfileId(cdd.getEmployeeProfile().getId());
         cdiRequest.setPaysId(cdd.getPaysId());
         cdiRequest.setContractTypeCode("CDI");
-        cdiRequest.setDateDebut(dto.getCdiStartDate());
+        cdiRequest.setDateDebut(cdiStart);
+        cdiRequest.setNoticePeriodDays(cdd.getNoticePeriodDays());
 
         ContractDetailDto cdi = createContract(cdiRequest, convertedBy);
         if (approved != null) {
-            cdiConversionService.markConverted(approved, cdi.getId(), dto.getCdiStartDate(), convertedBy);
+            cdiConversionService.markConverted(approved, cdi.getId(), cdiStart, convertedBy);
         }
+
+        // The profile now describes the CDI: its type, and no end date any more.
+        profileRepo.findById(cdd.getEmployeeProfile().getId()).ifPresent(p -> {
+            try {
+                p.setContractTypeId(contractTypeRefs.toStored("CDI", cdd.getPaysId()));
+            } catch (RuntimeException e) {
+                log.warn("Profile {} keeps its contract type: no CDI value in the list for pays {}",
+                    p.getId(), cdd.getPaysId());
+            }
+            p.setContractEndDate(null);
+            profileRepo.save(p);
+        });
         return cdi;
+    }
+
+    /** How many times a CDD of this contract's country may be renewed (spec default: 1). */
+    public int cddMaxRenewals(EmployeeContract c) {
+        return configRepo.findForType(c.getPaysId(), c.getContractTypeId(), "CDD")
+            .map(ContractTypeConfig::getCddMaxRenewals)
+            .filter(Objects::nonNull)
+            .orElse(1);
     }
 
     // ── Profile → contract date sync ──────────────────────────────────────────
@@ -599,6 +958,89 @@ public class EmployeeLifecycleService {
             .collect(Collectors.toList());
     }
 
+    // ── Rules per CONTRACT TYPE (V170) — Listes configurables › Type de contrat ──
+
+    /**
+     * The rules of every contract type of an entity (its own values + the shared ones): the
+     * type's own row, else — {@code inherited = true} — what it follows today (its nature's).
+     */
+    @Transactional(readOnly = true)
+    public List<ContractTypeConfigDto> listTypeConfigs(Long paysId) {
+        if (paysId == null) return List.of();
+        return contractTypeRefs.valuesOf(paysId).stream()
+            .map(v -> {
+                String nature = com.daf360.rh.lists.ContractTypeRefs.natureOf(v);
+                Optional<ContractTypeConfig> own = configRepo.findByPaysIdAndContractTypeValueId(paysId, v.getId());
+                ContractTypeConfig cfg = own.or(() -> configRepo.findForNature(paysId, nature)).orElse(null);
+                ContractTypeConfigDto dto = cfg != null ? mapToConfigDto(cfg)
+                    : ContractTypeConfigDto.builder().paysId(paysId).contractTypeCode(nature).build();
+                dto.setContractTypeValueId(v.getId());
+                dto.setContractTypeCode(nature);
+                dto.setInherited(own.isEmpty());
+                if (own.isEmpty()) dto.setId(null);
+                return dto;
+            })
+            .toList();
+    }
+
+    /**
+     * Saves the rules of ONE contract type in an entity. The first save creates the type's row
+     * as a copy of what it followed until then (its nature's row), then applies the edit — so a
+     * partial form never resets the fields it does not show.
+     */
+    @PreAuthorize("hasPermission(null, 'ADMIN_ROLES') or hasPermission(null, 'ADMIN_LISTS')")
+    public ContractTypeConfigDto saveTypeConfig(Long paysId, Long typeValueId,
+                                                UpdateContractTypeConfigRequest dto, Long by) {
+        if (paysId == null || typeValueId == null) {
+            throw new BusinessRuleException("D3-105", "Entité et type de contrat obligatoires.");
+        }
+        com.daf360.rh.lists.ConfigurableListValue type = contractTypeRefs.find(String.valueOf(typeValueId), paysId)
+            .filter(v -> v.getPaysId() == null || v.getPaysId().equals(paysId))
+            .orElseThrow(() -> new BusinessRuleException("D3-105",
+                "Type de contrat inconnu pour cette entité : " + typeValueId + "."));
+        String nature = com.daf360.rh.lists.ContractTypeRefs.natureOf(type);
+
+        ContractTypeConfig row = configRepo.findByPaysIdAndContractTypeValueId(paysId, typeValueId)
+            .orElseGet(() -> copyOf(configRepo.findForNature(paysId, nature).orElse(null), paysId, nature, typeValueId));
+        row.setContractTypeCode(nature);   // follows the type's « catégorie légale »
+        row.setUpdatedBy(by);
+        row = configRepo.save(row);
+        return dto != null ? updateConfig(row.getId(), dto, by) : mapToConfigDto(row);
+    }
+
+    /** A new type row carrying the values of {@code src} (or the defaults when there is none). */
+    private static ContractTypeConfig copyOf(ContractTypeConfig src, Long paysId, String nature, Long typeValueId) {
+        ContractTypeConfig c = ContractTypeConfig.builder()
+            .paysId(paysId)
+            .contractTypeCode(nature)
+            .contractTypeValueId(typeValueId)
+            .trialPeriodDaysStandard("CDI".equals(nature) ? 90 : 0)
+            .trialPeriodDaysManager("CDI".equals(nature) ? 180 : 0)
+            .build();
+        if (src == null) return c;
+        c.setTrialPeriodDaysStandard(src.getTrialPeriodDaysStandard());
+        c.setTrialPeriodDaysManager(src.getTrialPeriodDaysManager());
+        c.setTrialPeriodRenewable(src.getTrialPeriodRenewable());
+        c.setTrialMaxRenewals(src.getTrialMaxRenewals());
+        c.setTrialDecisions(src.getTrialDecisions());
+        c.setEndDecisions(src.getEndDecisions());
+        c.setAlertDaysBeforeExpiry(src.getAlertDaysBeforeExpiry());
+        c.setAlertDaysBeforeTrialEnd(src.getAlertDaysBeforeTrialEnd());
+        c.setIndemnityRatePct(src.getIndemnityRatePct());
+        c.setIndemnityApplicable(src.getIndemnityApplicable());
+        c.setCivpMaxAge(src.getCivpMaxAge());
+        c.setCivpMaxDurationMonths(src.getCivpMaxDurationMonths());
+        c.setCivpAnetiRequired(src.getCivpAnetiRequired());
+        c.setStageMaxDurationMonths(src.getStageMaxDurationMonths());
+        c.setStageMinGratificationMonths(src.getStageMinGratificationMonths());
+        c.setCddMaxRenewals(src.getCddMaxRenewals());
+        c.setCddTrialDaysPerWeek(src.getCddTrialDaysPerWeek());
+        c.setCddTrialShortMonths(src.getCddTrialShortMonths());
+        c.setCddTrialCapShortDays(src.getCddTrialCapShortDays());
+        c.setCddTrialCapLongDays(src.getCddTrialCapLongDays());
+        return c;
+    }
+
     /**
      * Creates the row for a (pays, contract type) that has none.
      *
@@ -665,6 +1107,11 @@ public class EmployeeLifecycleService {
         if (dto.getCivpAnetiRequired()          != null) config.setCivpAnetiRequired(dto.getCivpAnetiRequired());
         if (dto.getStageMaxDurationMonths()     != null) config.setStageMaxDurationMonths(dto.getStageMaxDurationMonths());
         if (dto.getStageMinGratificationMonths()!= null) config.setStageMinGratificationMonths(dto.getStageMinGratificationMonths());
+        if (dto.getCddMaxRenewals()             != null) config.setCddMaxRenewals(dto.getCddMaxRenewals());
+        if (dto.getCddTrialDaysPerWeek()        != null) config.setCddTrialDaysPerWeek(dto.getCddTrialDaysPerWeek());
+        if (dto.getCddTrialShortMonths()        != null) config.setCddTrialShortMonths(dto.getCddTrialShortMonths());
+        if (dto.getCddTrialCapShortDays()       != null) config.setCddTrialCapShortDays(dto.getCddTrialCapShortDays());
+        if (dto.getCddTrialCapLongDays()        != null) config.setCddTrialCapLongDays(dto.getCddTrialCapLongDays());
 
         config.setUpdatedAt(OffsetDateTime.now());
         config.setUpdatedBy(updatedBy);
@@ -814,6 +1261,22 @@ public class EmployeeLifecycleService {
 
     LocalDate calculateTrialEndDate(LocalDate dateDebut, String contractType,
                                      boolean isManager, ContractTypeConfig config) {
+        return calculateTrialEndDate(dateDebut, null, contractType, isManager, config);
+    }
+
+    /**
+     * End of the trial, from the country's rules.
+     *
+     * <p>CDD (spec, 2026-11-30): « 1 jour par semaine de contrat — maximum 2 semaines pour les
+     * contrats ≤ 6 mois ». Days = full weeks between start and planned end × days per week,
+     * capped at {@code cdd_trial_cap_short_days} (14) for a CDD of at most
+     * {@code cdd_trial_short_months} (6) months, else {@code cdd_trial_cap_long_days} (30).
+     * Without a planned end (should not happen for a CDD) the fixed standard days apply, as
+     * before. 0 days = no trial: the contract starts straight in Actif.
+     */
+    LocalDate calculateTrialEndDate(LocalDate dateDebut, LocalDate dateFinPrevue, String contractType,
+                                     boolean isManager, ContractTypeConfig config) {
+        if (dateDebut == null) return null;
         return switch (contractType) {
             case "CDI" -> {
                 int days = isManager
@@ -822,13 +1285,29 @@ public class EmployeeLifecycleService {
                 yield dateDebut.plusDays(days);
             }
             case "CDD"  -> {
-                int days = config.getTrialPeriodDaysStandard() != null ? config.getTrialPeriodDaysStandard() : 7;
-                yield dateDebut.plusDays(days);
+                long days = cddTrialDays(dateDebut, dateFinPrevue, config);
+                yield days > 0 ? dateDebut.plusDays(days) : null;
             }
             case "CIVP" -> dateDebut.plusMonths(1);
             default     -> null;  // STAGE/FREELANCE/DETACHEMENT have no trial period
         };
     }
+
+    /** CDD trial length in days — see {@link #calculateTrialEndDate}. */
+    static long cddTrialDays(LocalDate start, LocalDate end, ContractTypeConfig config) {
+        if (end == null || !end.isAfter(start)) {
+            return config.getTrialPeriodDaysStandard() != null ? config.getTrialPeriodDaysStandard() : 7;
+        }
+        int perWeek     = orDefault(config.getCddTrialDaysPerWeek(), 1);
+        int shortMonths = orDefault(config.getCddTrialShortMonths(), 6);
+        int capShort    = orDefault(config.getCddTrialCapShortDays(), 14);
+        int capLong     = orDefault(config.getCddTrialCapLongDays(), 30);
+        long weeks = Math.max(1, ChronoUnit.DAYS.between(start, end) / 7);
+        boolean shortCdd = !end.isAfter(start.plusMonths(shortMonths));
+        return Math.min(weeks * perWeek, shortCdd ? capShort : capLong);
+    }
+
+    private static int orDefault(Integer v, int d) { return v != null ? v : d; }
 
     // ── Append-only transition log (D3-104) ───────────────────────────────────
 
@@ -943,7 +1422,7 @@ public class EmployeeLifecycleService {
     /** The « Décider » rules of a contract: its type's own, else its nature's (see ContractRules). */
     public ContractRules rulesOf(EmployeeContract c) {
         String nature = natureOf(c);
-        ContractTypeConfig config = configRepo.findForNature(c.getPaysId(), nature).orElse(null);
+        ContractTypeConfig config = configRepo.findForType(c.getPaysId(), c.getContractTypeId(), nature).orElse(null);
         return ContractRules.resolve(contractTypeRefs.find(c.getContractTypeId(), c.getPaysId()).orElse(null),
             config, nature);
     }
@@ -986,9 +1465,11 @@ public class EmployeeLifecycleService {
             .detachementEntiteOrigineId(c.getDetachementEntiteOrigineId())
             .detachementEntiteAccueilId(c.getDetachementEntiteAccueilId())
             .detachementRetourPrevu(c.getDetachementRetourPrevu())
+            .detachementOrigineContractId(c.getDetachementOrigineContractId())
             .cddRenouvellementCount(c.getCddRenouvellementCount())
             .cddContratParentId(c.getCddContratParent() != null ? c.getCddContratParent().getId() : null)
             .avenantParentId(c.getAvenantParent() != null ? c.getAvenantParent().getId() : null)
+            .awaitingSignature(awaitsSignature(c))
             .isActive(c.getIsActive())
             .isArchived(c.getIsArchived())
             .dossierLocked(c.getDossierLocked())
@@ -1003,8 +1484,30 @@ public class EmployeeLifecycleService {
         Integer defaultNotice = c.getNoticePeriodDays() == null
             ? queryNotice(GRADE_NOTICE_SQL, c.getEmployeeProfile().getId())
             : null;
+        String nature = natureOf(c);
+        boolean unsigned = awaitsSignature(c);
         return ContractListDto.builder()
             .id(c.getId())
+            .paysId(c.getPaysId())
+            .processActions(Boolean.TRUE.equals(c.getDossierLocked()) ? List.of()
+                : availableActions(c).stream()
+                    .map(a -> ContractProcessOptionDto.builder()
+                        .action(a.name())
+                        .targetStatus(a.targetStatus(startTarget(c)))
+                        .requiresDate(a.requiresDate())
+                        .requiresComment(a.requiresComment())
+                        .requiresConsent(a.requiresConsent())
+                        .requiresFile(unsigned && (a == ContractProcessAction.SIGN_CONTRACT
+                            || a == ContractProcessAction.START_CONTRACT))
+                        .build())
+                    .toList())
+            .awaitingSignature(unsigned)
+            .cddRenouvellementCount(c.getCddRenouvellementCount())
+            .cddMaxRenewals("CDD".equals(nature) ? cddMaxRenewals(c) : null)
+            .detachementEntiteOrigineId(c.getDetachementEntiteOrigineId())
+            .detachementEntiteAccueilId(c.getDetachementEntiteAccueilId())
+            .detachementOrigineContractId(c.getDetachementOrigineContractId())
+            .endReasonCode(c.getEndReasonCode())
             .employeeProfileId(c.getEmployeeProfile().getId())
             .contractTypeCode(natureOf(c))
             .contractTypeId(contractTypeRefs.idOf(c.getContractTypeId(), c.getPaysId()))
@@ -1068,6 +1571,7 @@ public class EmployeeLifecycleService {
             .id(c.getId())
             .paysId(c.getPaysId())
             .contractTypeCode(c.getContractTypeCode())
+            .contractTypeValueId(c.getContractTypeValueId())
             .trialPeriodDaysStandard(c.getTrialPeriodDaysStandard())
             .trialPeriodDaysManager(c.getTrialPeriodDaysManager())
             .trialPeriodRenewable(c.getTrialPeriodRenewable())
@@ -1085,6 +1589,11 @@ public class EmployeeLifecycleService {
             .civpAnetiRequired(c.getCivpAnetiRequired())
             .stageMaxDurationMonths(c.getStageMaxDurationMonths())
             .stageMinGratificationMonths(c.getStageMinGratificationMonths())
+            .cddMaxRenewals(c.getCddMaxRenewals())
+            .cddTrialDaysPerWeek(c.getCddTrialDaysPerWeek())
+            .cddTrialShortMonths(c.getCddTrialShortMonths())
+            .cddTrialCapShortDays(c.getCddTrialCapShortDays())
+            .cddTrialCapLongDays(c.getCddTrialCapLongDays())
             .build();
     }
 }

@@ -26,9 +26,17 @@ public class ContractTypeConfig {
     @Column(name = "pays_id", nullable = false)
     private Long paysId;
 
-    /** CDI | CDD | CIVP | STAGE | FREELANCE | DETACHEMENT */
+    /** CDI | CDD | CIVP | STAGE | FREELANCE | DETACHEMENT — the nature (« catégorie légale »). */
     @Column(name = "contract_type_code", nullable = false, length = 30)
     private String contractTypeCode;
+
+    /**
+     * V170: the CONTRACT_TYPE list value this row configures — each contract type has its own
+     * rules per entity, edited in Listes configurables › Type de contrat. NULL = the nature's
+     * row, kept only as the fallback of a type that has no row yet.
+     */
+    @Column(name = "contract_type_value_id")
+    private Long contractTypeValueId;
 
     @Column(name = "trial_period_days_standard")
     private Integer trialPeriodDaysStandard;
@@ -60,6 +68,35 @@ public class ContractTypeConfig {
     // the préavis is negotiated per employee, defaults per GRADE (see Grade.noticePeriodDays)
     // and is frozen on the contract (EmployeeContract.noticePeriodDays). Two people in the
     // same country on the same CDI can owe different préavis, which this key cannot express.
+
+    // ── CDD (V169) — « 1 renouvellement maximum en règle générale », « période d'essai :
+    //    1 jour par semaine de contrat, maximum 2 semaines pour les contrats ≤ 6 mois ».
+    //    Per country, like every legal parameter of the spec.
+
+    /** How many times a CDD may be renewed. Spec default: 1. */
+    @Column(name = "cdd_max_renewals", nullable = false)
+    @Builder.Default
+    private Integer cddMaxRenewals = 1;
+
+    /** CDD trial: this many days per (full) week of contract. */
+    @Column(name = "cdd_trial_days_per_week", nullable = false)
+    @Builder.Default
+    private Integer cddTrialDaysPerWeek = 1;
+
+    /** A CDD of at most this many months uses {@link #cddTrialCapShortDays}. */
+    @Column(name = "cdd_trial_short_months", nullable = false)
+    @Builder.Default
+    private Integer cddTrialShortMonths = 6;
+
+    /** Trial cap of a short CDD — spec: 2 weeks. */
+    @Column(name = "cdd_trial_cap_short_days", nullable = false)
+    @Builder.Default
+    private Integer cddTrialCapShortDays = 14;
+
+    /** Trial cap of a longer CDD. */
+    @Column(name = "cdd_trial_cap_long_days", nullable = false)
+    @Builder.Default
+    private Integer cddTrialCapLongDays = 30;
 
     @Column(name = "alert_days_before_expiry", nullable = false)
     @Builder.Default

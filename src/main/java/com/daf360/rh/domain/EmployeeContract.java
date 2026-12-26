@@ -132,6 +132,14 @@ public class EmployeeContract {
     @Column(name = "detachement_retour_prevu")
     private LocalDate detachementRetourPrevu;
 
+    /**
+     * The contract this détachement is attached to (V169). The spec keeps the original
+     * contract (« maintien du contrat d'origine »): the détachement is a second, complementary
+     * contract, and an « intégration définitive » closes this one.
+     */
+    @Column(name = "detachement_origine_contract_id")
+    private Long detachementOrigineContractId;
+
     // ── CDD renewal ───────────────────────────────────────────────────────────
     @Column(name = "cdd_renouvellement_count", nullable = false)
     @Builder.Default
@@ -146,6 +154,13 @@ public class EmployeeContract {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "avenant_parent_id")
     private EmployeeContract avenantParent;
+
+    /**
+     * The CONTRACT_SIGNED document of this contract (V171). A CDI / CDD / CIVP does not start
+     * without it: {@code EmployeeLifecycleService.awaitsSignature}.
+     */
+    @Column(name = "signed_document_id")
+    private Long signedDocumentId;
 
     @Column(name = "is_active", nullable = false)
     @Builder.Default

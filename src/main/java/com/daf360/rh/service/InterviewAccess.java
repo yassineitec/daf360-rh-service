@@ -38,7 +38,9 @@ public class InterviewAccess {
             PermissionCatalog.VIEW_CANDIDATES, PermissionCatalog.HR_ONBOARDING,
             PermissionCatalog.IT_PROVISIONING, PermissionCatalog.RH_HIRE_CANDIDATE,
             PermissionCatalog.ACCEPT_REJECT_CANDIDATE, PermissionCatalog.RH_MANAGE_INTERVIEWS,
-            PermissionCatalog.RH_VALIDATE_INTERVIEW, PermissionCatalog.RH_VIEW_INTERVIEW_REPORTS);
+            PermissionCatalog.RH_VALIDATE_INTERVIEW, PermissionCatalog.RH_VIEW_INTERVIEW_REPORTS,
+            // Approves / refuses the offer's cost from the Offre tab (2026-12-26).
+            PermissionCatalog.APPROVE_HIRING_COST);
 
     /** Every PV of the candidate, whoever wrote it. */
     private static final Set<String> ALL_REPORTS = Set.of(
