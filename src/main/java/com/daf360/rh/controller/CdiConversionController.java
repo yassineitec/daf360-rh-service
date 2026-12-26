@@ -97,6 +97,22 @@ public class CdiConversionController {
         return service.history(from, to, actorId(auth));
     }
 
+    /**
+     * Excel file of what a tab of /rh/cdi-conversions shows (« À traiter », « Toutes »,
+     * « Historique »). Same contract as the missions export: the page sends its rows, already
+     * filtered and labelled, and nothing here reads the database. Any right that opens the
+     * page may export (mirror of CDI_CONVERSION_ACCESS.PAGE).
+     */
+    @PostMapping("/api/hr/cdi-conversions/export")
+    @org.springframework.security.access.prepost.PreAuthorize("hasAnyAuthority('RH_REQUEST_CDI_CONVERSION',"
+            + "'RH_VALIDATE_CDI_CONVERSION','RH_ARBITRATE_CDI_CONVERSION','RH_MANAGE_LIFECYCLE','RH_VIEW_CONTRACTS')")
+    public ResponseEntity<byte[]> export(@Valid @RequestBody com.daf360.rh.dto.mission.MissionExportRequest request) {
+        List<List<Object>> rows = request.rows().stream()
+                .map(row -> row.stream().limit(request.headers().size()).map(MissionController::exportCell).toList())
+                .toList();
+        return com.daf360.rh.export.XlsxExport.response(request.fileName(), request.sheetName(), request.headers(), rows);
+    }
+
     @GetMapping("/api/hr/cdi-conversions/{id}")
     public CdiConversionDto get(@PathVariable Long id, Authentication auth) {
         return service.get(id, actorId(auth));
