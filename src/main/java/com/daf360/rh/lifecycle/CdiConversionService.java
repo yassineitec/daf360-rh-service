@@ -221,11 +221,24 @@ public class CdiConversionService {
 
     // ── Cancel ────────────────────────────────────────────────────────────────
 
+    /**
+     * Pending: the requester or RH. Approved and not converted yet: RH only, with a reason — the
+     * CIVP carries on unchanged and a new request can be filed. Once converted there is a CDI, so
+     * nothing is left to cancel here.
+     */
     public CdiConversionDto cancel(Long id, String comment, Long actor) {
         CdiConversionRequest req = find(id);
         checkPays(req.getPaysId());
-        if (!req.getStatus().isPending()) {
-            throw new BusinessRuleException("CDI-06", "Seule une demande en attente peut être annulée.");
+        boolean approved = req.isAwaitingConversion();
+        if (!req.getStatus().isPending() && !approved) {
+            throw new BusinessRuleException("CDI-06",
+                    "Seule une demande en attente, ou validée et pas encore convertie, peut être annulée.");
+        }
+        if (approved && !has(HR)) {
+            throw new AppException(ErrorCode.FORBIDDEN, "Seuls les RH peuvent annuler une demande déjà validée.");
+        }
+        if (approved && (comment == null || comment.isBlank())) {
+            throw new BusinessRuleException("CDI-05", "Le motif est obligatoire pour annuler une demande déjà validée.");
         }
         if (!(actor != null && actor.equals(req.getRequestedBy())) && !has(HR)) {
             throw new AppException(ErrorCode.FORBIDDEN, "Seul le demandeur ou les RH peuvent annuler cette demande.");
@@ -236,7 +249,7 @@ public class CdiConversionService {
         String c = comment == null || comment.isBlank() ? null : comment.trim();
         step(req, "CANCEL", actor, c, null, null);
         auditService.log(String.valueOf(actor), "CANCEL", ENTITY, req.getId(), "status=" + from, "status=CANCELLED");
-        dispatch("CDI_CONVERSION_CANCELLED", req, actor, c);
+        dispatch("CDI_CONVERSION_CANCELLED", req, actor, c != null ? c : "—");
         return toDto(req, new Names());
     }
 
@@ -398,12 +411,20 @@ public class CdiConversionService {
                         "Le passage en CDI d'un CIVP nécessite une demande validée (technique et salariale)."));
     }
 
+    /** RH may start the CDI on another date than the validated one: the validator is then told (V172). */
     void markConverted(CdiConversionRequest req, Long cdiContractId, LocalDate startDate, Long actor) {
         req.setConvertedContractId(cdiContractId);
         req.setConvertedAt(OffsetDateTime.now());
         requestRepo.save(req);
         step(req, "CONVERT", actor, null, req.getValidatedNetSalary(), startDate);
         auditService.log(String.valueOf(actor), "CONVERT", ENTITY, req.getId(), null, "cdiContract=" + cdiContractId);
+        LocalDate validated = req.getValidatedStartDate();
+        if (validated != null && startDate != null && !validated.equals(startDate) && req.getDecidedBy() != null) {
+            Map<String, String> vars = new HashMap<>();
+            vars.put("validatedDate", date(validated));
+            vars.put("startDate",     date(startDate));
+            dispatch("CDI_CONVERSION_DATE_CHANGED", req, actor, null, req.getDecidedBy(), vars);
+        }
     }
 
     // ── Mapping ───────────────────────────────────────────────────────────────
@@ -417,7 +438,8 @@ public class CdiConversionService {
                 || (r.getStatus() == CdiConversionStatus.ESCALATED && has(ARBITRATE)
                     && (!fourEyes || me == null || !me.equals(r.getEscalatedBy()))));
         boolean canEscalate = canDecide && r.getStatus() == CdiConversionStatus.SUBMITTED;
-        boolean canCancel = r.getStatus().isPending() && ((me != null && me.equals(r.getRequestedBy())) || has(HR));
+        boolean canCancel = (r.getStatus().isPending() && ((me != null && me.equals(r.getRequestedBy())) || has(HR)))
+                || (r.isAwaitingConversion() && has(HR));
         boolean canConvert = r.isAwaitingConversion() && has(HR);
 
         Optional<EmployeeContract> contract = contractRepo.findById(r.getContractId());
@@ -461,9 +483,16 @@ public class CdiConversionService {
 
     /**
      * Audiences live in V119's routing rules: SUBMITTED → validators, ESCALATED → arbiters,
-     * APPROVED / REJECTED → RH + the requester, CANCELLED → validators (+ arbiters).
+     * APPROVED / REJECTED → RH + the requester, CANCELLED → validators, arbiters + the
+     * requester (V172).
      */
     private void dispatch(String eventCode, CdiConversionRequest r, Long actor, String comment) {
+        dispatch(eventCode, r, actor, comment, r.getRequestedBy(), Map.of());
+    }
+
+    /** @param subject who the rule's SUBJECT recipient is; {@code extra} completes or replaces the variables. */
+    private void dispatch(String eventCode, CdiConversionRequest r, Long actor, String comment,
+                          Long subject, Map<String, String> extra) {
         Map<String, String> vars = new HashMap<>();
         vars.put("employeeName",  nz(employeeName(r.getEmployeeProfileId())));
         vars.put("requesterName", nz(userName(r.getRequestedBy())));
@@ -471,10 +500,11 @@ public class CdiConversionService {
         vars.put("startDate",     date(r.getValidatedStartDate() != null ? r.getValidatedStartDate() : r.getRequestedStartDate()));
         vars.put("salary",        amount(r.getValidatedNetSalary() != null ? r.getValidatedNetSalary() : r.getProposedNetSalary()));
         vars.put("comment",       nz(comment));
+        vars.putAll(extra);
         notificationRoutingService.dispatchAfterCommit(RoutingContext.builder()
                 .eventCode(eventCode)
                 .paysId(r.getPaysId())
-                .subjectUserId(r.getRequestedBy())
+                .subjectUserId(subject)
                 .actorUserId(actor)
                 .entityType(NotificationEntityType.CDI_CONVERSION)
                 .entityId(r.getId())

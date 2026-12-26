@@ -71,7 +71,7 @@ public class EmployeeLifecycleService {
     private com.daf360.rh.security.TenantService tenantService;
 
     /**
-     * Review RH-050: the « Échéances de contrat » configs are read and written only for the
+     * Review RH-050: the contract deadline configs are read and written only for the
      * caller's entities — paysId and the config id were not checked (403 otherwise).
      */
     private void requireConfigInScope(Long paysId) {

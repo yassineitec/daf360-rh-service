@@ -15,7 +15,7 @@ import java.util.Set;
 
 /**
  * After a CIVP → CDI conversion: the net salary validated on the request goes to payroll as a
- * salary change <b>waiting for approval</b> (finance's « Révisions de salaire »). Nothing changes
+ * salary change <b>waiting for approval</b> (finance approvals, « Révision salariale »). Nothing changes
  * on the payslip until it is approved there. Call it once the conversion is committed: it never
  * throws, and payroll reads this service back.
  */
