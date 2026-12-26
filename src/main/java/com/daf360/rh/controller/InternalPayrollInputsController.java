@@ -225,6 +225,66 @@ public class InternalPayrollInputsController {
                         rs.getString("balance_field"), rs.getInt("display_order")));
     }
 
+    /**
+     * What is still waiting for a decision in RH for one country and one pay period — the
+     * « demandes RH en attente » line of payroll's closing checklist (payroll closure step 3).
+     * Never blocks anything: payroll shows it as a warning.
+     *
+     * <ul>
+     *   <li>absences EN_ATTENTE overlapping [from, to];</li>
+     *   <li>autorisations EN_ATTENTE dated in [from, to];</li>
+     *   <li>leave change / cancellation proposals still PENDING_MANAGER or PENDING_HR whose
+     *       absence overlaps [from, to] (or whose proposed new dates do).</li>
+     * </ul>
+     * All on the request's own {@code pays_id}.
+     *
+     * GET /api/hr/internal/payroll-inputs/pending?paysId=178&from=2026-10-21&to=2026-11-20
+     */
+    @GetMapping("/api/hr/internal/payroll-inputs/pending")
+    @Transactional(readOnly = true)
+    public PendingInputs pending(
+            @RequestParam Long paysId,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestHeader(value = HEADER, required = false) String key) {
+
+        requireInternalKey(key);
+        if (to.isBefore(from) || ChronoUnit.DAYS.between(from, to) > 400) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "period must be 1 to 401 days");
+        }
+        Date f = Date.valueOf(from);
+        Date t = Date.valueOf(to);
+
+        Integer absences = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM   [dbo].[absences] a
+                WHERE  a.etat_demande = 'EN_ATTENTE'
+                  AND  a.pays_id = ?
+                  AND  a.date_debut <= ? AND a.date_fin >= ?
+                """, Integer.class, paysId, t, f);
+        Integer autorisations = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM   [dbo].[autorisations] a
+                WHERE  a.etat_demande = 'EN_ATTENTE'
+                  AND  a.pays_id = ?
+                  AND  a.date_autorisation BETWEEN ? AND ?
+                """, Integer.class, paysId, f, t);
+        Integer modifications = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*)
+                FROM   [dbo].[absence_modification_requests] m
+                JOIN   [dbo].[absences] a ON a.id = m.absence_id
+                WHERE  m.etat IN ('PENDING_MANAGER', 'PENDING_HR')
+                  AND  m.pays_id = ?
+                  AND  (   (a.date_debut <= ? AND a.date_fin >= ?)
+                        OR (m.nouvelle_date_debut <= ? AND m.nouvelle_date_fin >= ?))
+                """, Integer.class, paysId, t, f, t, f);
+
+        return new PendingInputs(paysId, from, to,
+                absences == null ? 0 : absences,
+                autorisations == null ? 0 : autorisations,
+                modifications == null ? 0 : modifications);
+    }
+
     /** Approved absences overlapping the period, clipped to it. */
     private List<AbsenceLine> absences(Long userId, Long paysId, LocalDate from, LocalDate to) {
         List<AbsenceLine> out = new ArrayList<>();
@@ -399,6 +459,10 @@ public class InternalPayrollInputsController {
             Long roleId,
             String roleLabel
     ) {}
+
+    /** Counts of RH requests still awaiting a decision — mirrored by payroll's closing checklist client. */
+    public record PendingInputs(Long paysId, LocalDate from, LocalDate to,
+                                int absences, int autorisations, int modifications) {}
 
     public record RoleRef(long id, String labelFr, String labelEn) {}
 
