@@ -63,12 +63,18 @@ public class ContractDetailDto {
     private Long detachementEntiteOrigineId;
     private Long detachementEntiteAccueilId;
     private LocalDate detachementRetourPrevu;
+    /** The contract a détachement is attached to (V169). */
+    private Long detachementOrigineContractId;
 
     // CDD
     private Integer cddRenouvellementCount;
     private Long cddContratParentId;
     private Long avenantParentId;
 
+    /** CDI / CDD / CIVP not started yet and without its signed contract (V171). */
+    private boolean awaitingSignature;
+    /** Answer to a conversion only: the validated CDI salary in payroll ({@code CdiSalaryTransfer}). */
+    private String payrollSalaryStatus;
     private Boolean isActive;
     private Boolean isArchived;
     private Boolean dossierLocked;

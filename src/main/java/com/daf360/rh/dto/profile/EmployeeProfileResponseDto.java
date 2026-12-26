@@ -103,6 +103,8 @@ public class EmployeeProfileResponseDto {
     // ── Salaires ──────────────────────────────────────────────────────────────
     private java.math.BigDecimal salaireNetCandidat;
     private java.math.BigDecimal salaireNetRh;
+    /** The candidature this employee was hired from; null for a profile not created by recruitment. */
+    private Long candidateId;
 
     // ── Audit ─────────────────────────────────────────────────────────────
     private OffsetDateTime createdAt;

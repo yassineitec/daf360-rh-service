@@ -561,6 +561,11 @@ public class DashboardService {
 
     // ── ④ /fin-periode-essai ─────────────────────────────────────────────────
 
+    /** Leaves out the employees whose current contract has not started: no trial is running yet. */
+    private static final String CONTRACT_STARTED =
+            "  AND NOT EXISTS (SELECT 1 FROM [dbo].[employee_contracts] cc " +
+            "                  WHERE cc.id = ep.current_contract_id AND cc.current_status_code = 'RECRUTEMENT') ";
+
     public PreviewResponse<ProbationAlertDto> getProbationAlerts(int joursMax, List<Long> requestedPaysIds) {
         LocalDate today = LocalDate.now();
         LocalDate limit = today.plusDays(joursMax);
@@ -577,6 +582,7 @@ public class DashboardService {
                      "  AND ep.probation_end_date >= ? " +
                      "  AND ep.probation_end_date <= ? " +
                      "  AND ep.deleted = 0 " +
+                     CONTRACT_STARTED +
                      paysIn("ep.pays_id", paysIds) +
                      "ORDER BY ep.probation_end_date ASC";
 
@@ -604,15 +610,86 @@ public class DashboardService {
                 },
                 params.toArray());
 
-        String countSql = "SELECT COUNT(*) FROM [dbo].[employee_profiles] " +
-                          "WHERE is_on_probation = 1 AND probation_end_date >= ? " +
-                          "  AND probation_end_date <= ? AND deleted = 0 " +
-                          paysIn("pays_id", paysIds);
+        String countSql = "SELECT COUNT(*) FROM [dbo].[employee_profiles] ep " +
+                          "WHERE ep.is_on_probation = 1 AND ep.probation_end_date >= ? " +
+                          "  AND ep.probation_end_date <= ? AND ep.deleted = 0 " +
+                          CONTRACT_STARTED +
+                          paysIn("ep.pays_id", paysIds);
 
         long total = items.isEmpty() ? 0L
                 : jdbcTemplate.queryForObject(countSql, Long.class, params.toArray());
 
         return new PreviewResponse<>(items, total);
+    }
+
+    // ── ④ bis /fin-contrat ───────────────────────────────────────────────────
+
+    /**
+     * Fixed-term contracts ending soon: the active contracts of the Contrats tab, and — for an
+     * employee without any active contract row (recorded before the contracts existed) — the end
+     * date kept on the profile. A CDI never shows here, even with a leftover end date.
+     */
+    public PreviewResponse<ContractEndAlertDto> getContractEndAlerts(int joursMax, List<Long> requestedPaysIds) {
+        LocalDate today = LocalDate.now();
+        LocalDate limit = today.plusDays(joursMax);
+        List<Long> paysIds = scopePaysIds(requestedPaysIds);
+
+        String sql = "SELECT TOP 3 ep.id, u.fullName, ep.photo_url, ep.gender, x.end_date, " +
+                     "       COALESCE(ctv.value_code, x.type_ref) AS contract_type, " +
+                     "       ctv.label_fr AS type_label_fr, ctv.label_en AS type_label_en, " +
+                     "       d.label_fr AS department_label, r.frenchName AS role_name, " +
+                     "       COUNT(*) OVER () AS total " +
+                     "FROM ( " +
+                     "  SELECT ec.employee_profile_id AS profile_id, ec.contract_type_code AS type_ref, " +
+                     "         ec.date_fin_prevue AS end_date " +
+                     "  FROM [dbo].[employee_contracts] ec " +
+                     "  WHERE ec.is_active = 1 AND ec.date_fin_prevue >= ? AND ec.date_fin_prevue <= ? " +
+                     "  UNION ALL " +
+                     "  SELECT p.id, p.contract_type, p.contract_end_date " +
+                     "  FROM [dbo].[employee_profiles] p " +
+                     "  WHERE p.contract_end_date >= ? AND p.contract_end_date <= ? " +
+                     "    AND NOT EXISTS (SELECT 1 FROM [dbo].[employee_contracts] a " +
+                     "                    WHERE a.employee_profile_id = p.id AND a.is_active = 1) " +
+                     ") x " +
+                     "JOIN [dbo].[employee_profiles] ep ON ep.id = x.profile_id " +
+                     "JOIN [dbo].[Users] u ON u.id = ep.user_id " +
+                     "LEFT JOIN [dbo].[configurable_list_values] ctv ON ctv.id = TRY_CAST(x.type_ref AS BIGINT) " +
+                     "LEFT JOIN [dbo].[departments] d ON d.id = ep.department_id " +
+                     "LEFT JOIN [dbo].[Roles] r ON r.id = u.role_id " +
+                     "WHERE ep.deleted = 0 " +
+                     "  AND ep.lifecycle_status IN ('ACTIVE', 'ON_LEAVE', 'ON_MISSION') " +
+                     "  AND UPPER(COALESCE(NULLIF(LTRIM(RTRIM(ctv.lifecycle_nature)), ''), ctv.value_code, x.type_ref, '')) <> 'CDI' " +
+                     paysIn("ep.pays_id", paysIds) +
+                     "ORDER BY x.end_date ASC, ep.id ASC";
+
+        List<Object> params = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            params.add(Date.valueOf(today));
+            params.add(Date.valueOf(limit));
+        }
+        addPays(params, paysIds);
+
+        long[] total = {0L};
+        List<ContractEndAlertDto> items = jdbcTemplate.query(sql,
+                (rs, rowNum) -> {
+                    total[0] = rs.getLong("total");
+                    LocalDate end = rs.getDate("end_date").toLocalDate();
+                    return new ContractEndAlertDto(
+                            rs.getLong("id"),
+                            rs.getString("fullName"),
+                            rs.getString("photo_url"),
+                            rs.getString("contract_type"),
+                            rs.getString("type_label_fr"),
+                            rs.getString("type_label_en"),
+                            end,
+                            ChronoUnit.DAYS.between(today, end),
+                            rs.getString("department_label"),
+                            rs.getString("role_name"),
+                            rs.getString("gender"));
+                },
+                params.toArray());
+
+        return new PreviewResponse<>(items, total[0]);
     }
 
     // ── ⑤ /anniversaires ─────────────────────────────────────────────────────

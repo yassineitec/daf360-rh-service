@@ -64,6 +64,7 @@ class OnboardingServiceTest {
     @Mock com.daf360.rh.service.EmployeeDocumentService   documentService;
     @Mock com.daf360.rh.service.OnboardingSideEffects     sideEffects;
     @Mock com.daf360.rh.service.CandidateCvHandover       cvHandover;   // V166
+    @Mock com.daf360.rh.service.HiringSalaryTransfer      hiringSalary;
 
     @InjectMocks OnboardingService service;
 
@@ -146,6 +147,33 @@ class OnboardingServiceTest {
     // ── Test 1: completeEmployeeProfile_success_profileCreated ───────────────
 
     @Test
+    void completeEmployeeProfile_signedContractStartsTheContract() {
+        CompleteProfileRequest dto = minimalCompleteProfileRequest();
+        dto.setContractDocumentUrl("/files/candidates/20/contrat.pdf");
+        dto.setContractDocumentName("contrat.pdf");
+        EmployeeProfile saved = EmployeeProfile.builder().id(PROFILE_ID).userId(USER_ID).paysId(PAYS_ID)
+                .candidateId(CANDIDATE_ID).deleted(false).onboardingCompleted(false).build();
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInEmailReceived()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithUser()));
+        when(profileRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.empty());
+        when(profileRepo.save(any(EmployeeProfile.class))).thenReturn(saved);
+        lenient().when(appProperties.getPortalUrl()).thenReturn("http://localhost:8080");
+        when(sideEffects.createContract(any(), any(), eq(HR_ID))).thenReturn(
+                com.daf360.rh.dto.lifecycle.ContractDetailDto.builder()
+                        .id(70L).currentStatusCode("RECRUTEMENT").awaitingSignature(true).build());
+        when(sideEffects.linkContractDocument(PROFILE_ID, "/files/candidates/20/contrat.pdf", "contrat.pdf", HR_ID))
+                .thenReturn(900L);
+        when(sideEffects.signContract(70L, 900L, HR_ID)).thenReturn(
+                com.daf360.rh.dto.lifecycle.ContractDetailDto.builder()
+                        .id(70L).currentStatusCode("PERIODE_ESSAI").build());
+
+        CompletionResult result = service.completeEmployeeProfile(CANDIDATE_ID, dto, HR_ID);
+
+        assertThat(result.getContractStatusCode()).isEqualTo("PERIODE_ESSAI");
+        assertThat(result.isContractAwaitingSignature()).isFalse();
+    }
+
+    @Test
     void completeEmployeeProfile_success_profileCreated() {
         Candidate candidate = candidateInEmailReceived();
         ItProvisioning prov = provisioningWithUser();
@@ -169,11 +197,19 @@ class OnboardingServiceTest {
                 eq(PROFILE_ID), eq(HR_ID), eq(PAYS_ID), any())).thenReturn(50L);
         when(appProperties.getPortalUrl()).thenReturn("http://localhost:8080");
 
+        when(sideEffects.createContract(any(), any(), eq(HR_ID))).thenReturn(
+                com.daf360.rh.dto.lifecycle.ContractDetailDto.builder().id(70L).currentStatusCode("ACTIF").build());
+
+        when(hiringSalary.transfer(any(), eq(CANDIDATE_ID), any(), eq(HR_ID))).thenReturn("SAVED");
+
         CompletionResult result = service.completeEmployeeProfile(CANDIDATE_ID, dto, HR_ID);
 
+        assertThat(result.getPayrollSalaryStatus()).isEqualTo("SAVED");
         assertThat(result.getEmployeeProfileId()).isEqualTo(PROFILE_ID);
         assertThat(result.getUserId()).isEqualTo(USER_ID);
         assertThat(result.getWorkflowInstanceId()).isEqualTo(50L);
+        assertThat(result.getContractId()).isEqualTo(70L);
+        assertThat(result.getContractStatusCode()).isEqualTo("ACTIF");
 
         verify(candidateRepo).save(any(Candidate.class));
         verify(workflowInstanceService).createOnboardingInstance(
@@ -193,6 +229,24 @@ class OnboardingServiceTest {
         // into a personal override.
         verify(regimeAssignments).recordOnboardingChoice(
                 eq(savedProfile), eq(dto.getRegimeTemplateId()), any(), eq(HR_ID));
+    }
+
+    // ── Test 1b: a contract that would be refused stops the onboarding before any write ──
+
+    @Test
+    void completeEmployeeProfile_contractRefused_nothingSaved() {
+        when(candidateRepo.findById(CANDIDATE_ID)).thenReturn(Optional.of(candidateInEmailReceived()));
+        when(itProvRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.of(provisioningWithUser()));
+        when(profileRepo.findByCandidateId(CANDIDATE_ID)).thenReturn(Optional.empty());
+        doThrow(new com.daf360.rh.exception.BusinessRuleException("D3-98", "La référence ANETI est obligatoire"))
+                .when(sideEffects).checkContract(any(), any());
+
+        assertThatThrownBy(() ->
+                service.completeEmployeeProfile(CANDIDATE_ID, minimalCompleteProfileRequest(), HR_ID))
+                .hasMessageContaining("ANETI");
+
+        verify(profileRepo, never()).save(any());
+        verify(candidateRepo, never()).save(any());
     }
 
     // ── Test 2: completeEmployeeProfile_candidateStatusHired_throwsStatusInvalid

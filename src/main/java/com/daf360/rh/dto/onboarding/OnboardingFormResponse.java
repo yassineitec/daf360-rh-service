@@ -67,6 +67,9 @@ public class OnboardingFormResponse {
     /** Signed contract PDF, uploaded against the candidate before the profile exists. */
     private String     contractDocumentUrl;
     private String     contractDocumentName;
+    /** CIVP only: the ANETI convention (draft state until the contract is created). */
+    private String     civpAnetiReference;
+    private LocalDate  civpConventionDate;
 
     // Section 3 — Working-time regime
     private List<RegimeSummary> availableRegimes;

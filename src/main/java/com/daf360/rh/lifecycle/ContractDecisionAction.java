@@ -13,7 +13,7 @@ import java.util.stream.Collectors;
  * <p>The admin names them freely (list CONTRACT_DECISION, Administration › Listes
  * configurables — the action is stored in {@code decision_action})
  * and picks which ones each contract type offers (Administration ›
- * Échéances de contrat → {@code contract_type_config.trial_decisions / end_decisions}). What a
+ * Listes configurables › Type de contrat → {@code contract_type_config.trial_decisions / end_decisions}). What a
  * decision DOES is fixed here: an admin can rename or hide a choice, never invent a behaviour.
  */
 public enum ContractDecisionAction {
