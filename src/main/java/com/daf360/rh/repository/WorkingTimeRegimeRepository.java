@@ -16,6 +16,9 @@ public interface WorkingTimeRegimeRepository extends JpaRepository<WorkingTimeRe
 
     List<WorkingTimeRegime> findByPaysIdAndIsActiveTrue(Long paysId);
 
+    /** Seasonal regimes of an entity, deleted ones included — for the days they really applied. */
+    List<WorkingTimeRegime> findByPaysIdAndSeasonalFromIsNotNull(Long paysId);
+
     Optional<WorkingTimeRegime> findByPaysIdAndCodeAndIsActiveTrue(Long paysId, String code);
 
     List<WorkingTimeRegime> findByPaysIdAndIsDefaultTrueAndIsActiveTrue(Long paysId);

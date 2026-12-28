@@ -44,6 +44,15 @@ public interface EmployeeRegimeAssignmentRepository extends JpaRepository<Employ
     List<EmployeeRegimeAssignment> findCoveringForPays(@Param("paysId") Long paysId,
                                                        @Param("date") LocalDate date);
 
+    /** Active rows of several employees touching [from, to], newest first per employee. */
+    @Query("SELECT a FROM EmployeeRegimeAssignment a JOIN FETCH a.regime WHERE a.employeeProfileId IN :profileIds "
+         + "AND a.isActive = true AND a.effectiveFrom <= :to "
+         + "AND (a.effectiveTo IS NULL OR a.effectiveTo >= :from) "
+         + "ORDER BY a.effectiveFrom DESC, a.id DESC")
+    List<EmployeeRegimeAssignment> findOverlappingForProfiles(@Param("profileIds") java.util.Collection<Long> profileIds,
+                                                              @Param("from") LocalDate from,
+                                                              @Param("to") LocalDate to);
+
     /** Employees (non-deleted) still using a regime today or later — blocks its deletion. */
     @Query("SELECT COUNT(DISTINCT a.employeeProfileId) FROM EmployeeRegimeAssignment a "
          + "WHERE a.regime.id = :regimeId AND a.isActive = true "

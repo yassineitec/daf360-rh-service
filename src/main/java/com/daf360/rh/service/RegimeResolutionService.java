@@ -252,6 +252,91 @@ public class RegimeResolutionService {
         return out;
     }
 
+    // ── Batch over a period (pointage « Historique total ») ───────────────────
+
+    /** One regime in force from a day to another, both included. */
+    public record RegimeSpan(LocalDate from, LocalDate to, Long regimeId) {}
+
+    /** The regimes met over a period, and per employee_profiles.id the days each one applied. */
+    public record RegimeTimelines(Map<Long, ResolvedRegimeDto> regimes, Map<Long, List<RegimeSpan>> byProfile) {}
+
+    /**
+     * Same rules as {@link #resolve}, day by day over [from, to] for employees of ONE entity,
+     * with a fixed number of queries. Days with no regime configured belong to no span.
+     *
+     * One difference with a resolution made today: a regime deleted since keeps the days before
+     * its deletion, the ones people really worked under it.
+     *
+     * @param roleByUserId Users.role_id per user id (null role allowed)
+     */
+    @Transactional(readOnly = true)
+    public RegimeTimelines resolveTimelines(Long paysId, List<EmployeeProfile> profiles,
+                                            Map<Long, Long> roleByUserId, LocalDate from, LocalDate to) {
+        List<WorkingTimeRegime> seasonal = regimeRepo.findByPaysIdAndSeasonalFromIsNotNull(paysId).stream()
+                .sorted(java.util.Comparator.comparing(WorkingTimeRegime::getSeasonalFrom)
+                        .thenComparing(WorkingTimeRegime::getId).reversed())
+                .toList();
+        Map<Long, List<EmployeeRegimeAssignment>> personal = new HashMap<>();
+        if (!profiles.isEmpty()) {
+            for (EmployeeRegimeAssignment a : personalRepo.findOverlappingForProfiles(
+                    profiles.stream().map(EmployeeProfile::getId).toList(), from, to)) {
+                if (assignable(a.getRegime(), paysId))
+                    personal.computeIfAbsent(a.getEmployeeProfileId(), k -> new ArrayList<>()).add(a);
+            }
+        }
+        Map<Long, List<RegimeRoleAssignment>> byRole = new HashMap<>();
+        for (RegimeRoleAssignment a : roleAssignRepo.findOverlappingForPays(paysId, from, to)) {
+            if (assignable(a.getRegime(), paysId))
+                byRole.computeIfAbsent(a.getRole().getId(), k -> new ArrayList<>()).add(a);
+        }
+        WorkingTimeRegime def = regimeRepo.findFirstByPaysIdAndIsDefaultTrueAndIsActiveTrue(paysId).orElse(null);
+
+        Map<Long, ResolvedRegimeDto> regimes = new HashMap<>();
+        Map<Long, List<RegimeSpan>> byProfile = new HashMap<>();
+        for (EmployeeProfile p : profiles) {
+            List<EmployeeRegimeAssignment> own = personal.getOrDefault(p.getId(), List.of());
+            Long roleId = roleByUserId.get(p.getUserId());
+            List<RegimeRoleAssignment> role = roleId == null ? List.of() : byRole.getOrDefault(roleId, List.of());
+            List<RegimeSpan> spans = new ArrayList<>();
+            for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) {
+                LocalDate day = d;
+                WorkingTimeRegime r = seasonal.stream()
+                        .filter(x -> within(day, x.getSeasonalFrom(), x.getSeasonalTo()) && existedOn(x, day)).findFirst()
+                        .or(() -> own.stream().filter(a -> within(day, a.getEffectiveFrom(), a.getEffectiveTo())
+                                        && existedOn(a.getRegime(), day))
+                                .map(EmployeeRegimeAssignment::getRegime).findFirst())
+                        .or(() -> role.stream().filter(a -> within(day, a.getEffectiveFrom(), a.getEffectiveTo())
+                                        && existedOn(a.getRegime(), day))
+                                .map(RegimeRoleAssignment::getRegime).findFirst())
+                        .orElse(def);
+                if (r == null) continue;
+                regimes.computeIfAbsent(r.getId(), k -> mapToDto(r, null, null, null));
+                RegimeSpan last = spans.isEmpty() ? null : spans.get(spans.size() - 1);
+                if (last != null && last.regimeId().equals(r.getId()) && last.to().plusDays(1).equals(day))
+                    spans.set(spans.size() - 1, new RegimeSpan(last.from(), day, last.regimeId()));
+                else
+                    spans.add(new RegimeSpan(day, day, r.getId()));
+            }
+            byProfile.put(p.getId(), spans);
+        }
+        return new RegimeTimelines(regimes, byProfile);
+    }
+
+    /** Same entity and not seasonal, deleted or not: {@link #existedOn} decides day by day. */
+    private static boolean assignable(WorkingTimeRegime r, Long paysId) {
+        return r != null && paysId.equals(r.getPaysId()) && r.getSeasonalFrom() == null;
+    }
+
+    /** Deleting a regime stamps updated_at, and nothing edits it afterwards: that is its last day. */
+    private static boolean existedOn(WorkingTimeRegime r, LocalDate day) {
+        return Boolean.TRUE.equals(r.getIsActive())
+                || (r.getUpdatedAt() != null && day.isBefore(r.getUpdatedAt().toLocalDate()));
+    }
+
+    private static boolean within(LocalDate day, LocalDate from, LocalDate to) {
+        return !day.isBefore(from) && (to == null || !day.isAfter(to));
+    }
+
     // ── Private helpers ───────────────────────────────────────────────────────
 
     private Long queryUserRoleId(Long userId) {
@@ -333,14 +418,16 @@ public class RegimeResolutionService {
         breakTemplateRepo.findByRegimeIdAndIsActiveTrueOrderBySortOrderAsc(r.getId())
                 .forEach(b -> {
                     if (b.getBreakTimeStart() != null && b.getBreakTimeEnd() != null) {
-                        breaks.add(new ResolvedRegimeDto.BreakWindow(
+                        ResolvedRegimeDto.BreakWindow w = new ResolvedRegimeDto.BreakWindow(
                                 b.getBreakTimeStart().format(HHmm),
                                 b.getBreakTimeEnd().format(HHmm),
                                 b.getStatusCode(),
                                 b.getLabelFr(),
                                 b.getLabelEn(),
                                 b.getDurationMin(),
-                                b.getAppliesToDays()));
+                                b.getAppliesToDays());
+                        w.setDeductionType(b.getDeductionType());
+                        breaks.add(w);
                     }
                 });
         dto.setBreaks(breaks);

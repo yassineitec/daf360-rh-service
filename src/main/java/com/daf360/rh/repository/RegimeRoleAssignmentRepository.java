@@ -54,6 +54,15 @@ public interface RegimeRoleAssignmentRepository extends JpaRepository<RegimeRole
     List<RegimeRoleAssignment> findCoveringForPays(@Param("paysId") Long paysId,
                                                   @Param("date") LocalDate date);
 
+    /** Every row of an entity touching [from, to], newest first — resolution over a period. */
+    @Query("SELECT r FROM RegimeRoleAssignment r JOIN FETCH r.regime WHERE r.paysId = :paysId " +
+           "AND r.isActive = true AND r.effectiveFrom <= :to " +
+           "AND (r.effectiveTo IS NULL OR r.effectiveTo >= :from) " +
+           "ORDER BY r.effectiveFrom DESC, r.id DESC")
+    List<RegimeRoleAssignment> findOverlappingForPays(@Param("paysId") Long paysId,
+                                                     @Param("from") LocalDate from,
+                                                     @Param("to") LocalDate to);
+
     /** A role assignment still running today or later uses the regime — blocks its deletion. */
     @Query("SELECT COUNT(r) FROM RegimeRoleAssignment r WHERE r.regime.id = :regimeId " +
            "AND r.isActive = true AND (r.effectiveTo IS NULL OR r.effectiveTo >= :date)")
