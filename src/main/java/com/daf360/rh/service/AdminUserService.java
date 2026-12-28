@@ -74,8 +74,9 @@ public class AdminUserService {
 
     private static final String INSERT_SQL =
         "INSERT INTO [dbo].[Users] " +
-        "(fullName, username, email, azure_upn, pays_id, role_id, isActive, is_employee, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET())";
+        "(fullName, username, email, azure_upn, pays_id, role_id, isActive, is_employee, created_at, " +
+        "soldeConge, soldeMaladie, soldeTeletravail) " +
+        "VALUES (?, ?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET(), 0, 0, 0)";
 
     private final JdbcTemplate jdbc;
     private final TenantService tenantService;
