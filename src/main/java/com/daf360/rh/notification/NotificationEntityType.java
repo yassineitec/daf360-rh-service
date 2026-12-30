@@ -53,6 +53,11 @@ public enum NotificationEntityType {
      * DAF360_PAYROLL; the page to open is payroll's « Clôture de paie ».
      */
     PAYROLL_PERIOD,
+    /** Reference budget of a country and year (V175), sent by facturation-service: its explicit
+     *  link opens « Budget de référence » on that country and year. */
+    FINANCE_BUDGET,
+    /** Monthly P&L report (V175), sent by facturation-service — /finance/reporting/{id}. */
+    FINANCE_PL_REPORT,
 
     // ── Timesheet (V131) ────────────────────────────────────────────────────────
     // Written by the timesheet app through /api/hr/internal/notifications. Its pages are

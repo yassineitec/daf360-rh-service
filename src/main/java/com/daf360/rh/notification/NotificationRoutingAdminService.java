@@ -329,9 +329,9 @@ public class NotificationRoutingAdminService {
 
         NotificationRoutingRecipient entity = NotificationRoutingRecipient.builder()
                 .rule(rule)
-                .roleId(resolvedMode.isContextBased() || resolvedMode == NotificationRecipientMode.PERMISSION ? null : roleId)
+                .roleId(resolvedMode.isContextBased() || resolvedMode.isPermissionBased() ? null : roleId)
                 .recipientMode(resolvedMode.name())
-                .permissionCode(resolvedMode == NotificationRecipientMode.PERMISSION ? permissionCode : null)
+                .permissionCode(resolvedMode.isPermissionBased() ? permissionCode : null)
                 .isActive(true)
                 .createdBy(createdBy)
                 .build();
@@ -364,7 +364,7 @@ public class NotificationRoutingAdminService {
         if (modeB.isContextBased()) {
             return true;    // same mode, nothing to compare — already configured
         }
-        if (modeB == NotificationRecipientMode.PERMISSION) {
+        if (modeB.isPermissionBased()) {
             return permB != null && permB.equalsIgnoreCase(permA);
         }
         return roleB != null && roleB.equals(roleA);
@@ -382,10 +382,10 @@ public class NotificationRoutingAdminService {
         if (resolved.isContextBased()) {
             return resolved;
         }
-        if (resolved == NotificationRecipientMode.PERMISSION) {
+        if (resolved.isPermissionBased()) {
             if (permissionCode == null || permissionCode.isBlank()) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                        "PERMISSION mode requires a permissionCode");
+                        resolved + " mode requires a permissionCode");
             }
             if (!PermissionCatalog.ALL_CODES.contains(permissionCode)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -451,10 +451,10 @@ public class NotificationRoutingAdminService {
 
         EmailRoutingRecipient entity = EmailRoutingRecipient.builder()
                 .rule(rule)
-                .roleId(resolvedMode.isContextBased() || resolvedMode == NotificationRecipientMode.PERMISSION ? null : roleId)
+                .roleId(resolvedMode.isContextBased() || resolvedMode.isPermissionBased() ? null : roleId)
                 .recipientField(normalizedField)
                 .recipientMode(resolvedMode.name())
-                .permissionCode(resolvedMode == NotificationRecipientMode.PERMISSION ? permissionCode : null)
+                .permissionCode(resolvedMode.isPermissionBased() ? permissionCode : null)
                 .isActive(true)
                 .createdBy(createdBy)
                 .build();

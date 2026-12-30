@@ -57,6 +57,27 @@ public class NotificationRoutingService {
         "WHERE rp.permission = ? AND u.pays_id = ? " +
         "AND (u.isActive = 1 OR u.isActive IS NULL) AND " + UserScope.realPeople("u");
 
+    /** PERMISSION_GLOBAL — holders whose country scope (V74, same rule as the portal's
+     *  extractPaysScope) covers the event's country. Parameters: permission, pays, pays. */
+    private static final String GLOBAL_PERMISSION_WHERE =
+        "FROM [dbo].[Users] u " +
+        "JOIN [dbo].[Roles] ro ON ro.id = u.role_id AND (ro.deleted = 0 OR ro.deleted IS NULL) " +
+        "JOIN [dbo].[RolePermissions] rp ON rp.role_id = u.role_id " +
+        "WHERE rp.permission = ? AND (" +
+        "  ro.pays_scope_mode = 'ALL' " +
+        "  OR (ro.pays_scope_mode = 'LIST' AND EXISTS (SELECT 1 FROM [dbo].[RolePaysScope] s " +
+        "      WHERE s.role_id = ro.id AND s.pays_id = ?)) " +
+        "  OR (u.pays_id = ? AND NOT (ro.pays_scope_mode = 'LIST' AND EXISTS " +
+        "      (SELECT 1 FROM [dbo].[RolePaysScope] s2 WHERE s2.role_id = ro.id)))) " +
+        "AND (u.isActive = 1 OR u.isActive IS NULL) AND " + UserScope.realPeople("u");
+
+    private static final String USERS_BY_PERMISSION_GLOBAL_SQL =
+        "SELECT DISTINCT u.id " + GLOBAL_PERMISSION_WHERE;
+
+    private static final String USER_EMAIL_BY_PERMISSION_GLOBAL_SQL =
+        "SELECT DISTINCT COALESCE(u.username, u.email) " + GLOBAL_PERMISSION_WHERE +
+        " AND COALESCE(u.username, u.email) IS NOT NULL";
+
     /** SUBJECT — the one user the event is about, looked up only to confirm they are active. */
     private static final String SUBJECT_USER_SQL =
         "SELECT u.id FROM [dbo].[Users] u " +
@@ -356,7 +377,7 @@ public class NotificationRoutingService {
         NotificationRecipientMode mode = NotificationRecipientMode.fromNullable(r.getRecipientMode());
         try {
             switch (mode) {
-                case PERMISSION -> {
+                case PERMISSION, PERMISSION_GLOBAL -> {
                     // The context wins when set: a per-task permission is more specific than
                     // whatever the rule carries.
                     String permission = effectivePermission(ctx, r.getPermissionCode());
@@ -364,6 +385,10 @@ public class NotificationRoutingService {
                         log.warn("Recipient {} on rule {} is PERMISSION mode with no permission — skipped",
                             r.getId(), rule.getId());
                         return List.of();
+                    }
+                    if (mode == NotificationRecipientMode.PERMISSION_GLOBAL) {
+                        return jdbc.queryForList(USERS_BY_PERMISSION_GLOBAL_SQL, Long.class,
+                            permission, ctx.getPaysId(), ctx.getPaysId());
                     }
                     return jdbc.queryForList(USERS_BY_PERMISSION_SQL, Long.class,
                         permission, ctx.getPaysId());
@@ -441,9 +466,13 @@ public class NotificationRoutingService {
         NotificationRecipientMode mode = NotificationRecipientMode.fromNullable(r.getRecipientMode());
         try {
             switch (mode) {
-                case PERMISSION -> {
+                case PERMISSION, PERMISSION_GLOBAL -> {
                     String permission = effectivePermission(ctx, r.getPermissionCode());
                     if (permission == null) return List.of();
+                    if (mode == NotificationRecipientMode.PERMISSION_GLOBAL) {
+                        return jdbc.queryForList(USER_EMAIL_BY_PERMISSION_GLOBAL_SQL, String.class,
+                            permission, ctx.getPaysId(), ctx.getPaysId());
+                    }
                     return jdbc.queryForList(USER_EMAIL_BY_PERMISSION_SQL, String.class,
                         permission, ctx.getPaysId());
                 }
