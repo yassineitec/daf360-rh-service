@@ -12,7 +12,7 @@ import java.util.Objects;
  * <ol>
  *   <li>its contract type's own rules (Listes configurables › Type de contrat), field by field —
  *       the type picks CHOICES, i.e. values of the list CONTRACT_DECISION (by code);</li>
- *   <li>else its nature's row of contract_type_config (Échéances de contrat), which picks
+ *   <li>else its nature's row of contract_type_config, which picks
  *       ACTIONS — every choice carrying one of them is offered;</li>
  *   <li>else the nature's built-in defaults ({@link ContractDecisionAction#defaults}).</li>
  * </ol>

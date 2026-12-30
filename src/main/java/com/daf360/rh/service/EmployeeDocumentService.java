@@ -439,15 +439,19 @@ public class EmployeeDocumentService {
      * The check deliberately looks at deleted rows too: a soft-deleted document still points
      * at this file, so skipping the insert is right — re-creating it would resurrect a pièce
      * RH deliberately removed.
+     *
+     * @return the id of the document row (the existing one on a re-run); null without a file
      */
-    public void registerStagedDocument(Long profileId, String fileUrl, String fileName,
+    public Long registerStagedDocument(Long profileId, String fileUrl, String fileName,
                                        String documentType, Long uploadedBy) {
-        if (fileUrl == null || fileUrl.isBlank()) return;
+        if (fileUrl == null || fileUrl.isBlank()) return null;
 
-        boolean exists = documentRepository.findByEmployeeProfileId(profileId).stream()
-                .anyMatch(d -> documentType.equals(d.getDocumentType())
-                            && fileUrl.equals(d.getFileUrl()));
-        if (exists) return;
+        Long existing = documentRepository.findByEmployeeProfileId(profileId).stream()
+                .filter(d -> documentType.equals(d.getDocumentType())
+                          && fileUrl.equals(d.getFileUrl()))
+                .map(EmployeeDocument::getId)
+                .findFirst().orElse(null);
+        if (existing != null) return existing;
 
         long sizeKb = 0;
         try {
@@ -482,6 +486,7 @@ public class EmployeeDocumentService {
             log.warn("Echec du mirroring SharePoint du document stage {}: {}",
                     saved.getId(), e.getMessage());
         }
+        return saved.getId();
     }
 
     /** Bytes of a stored file, or null when it cannot be read (the mirror then skips). */

@@ -53,8 +53,8 @@ public class InternProfileService {
     static final String COLLABORATEUR_ROLE_SQL =
             "SELECT id FROM [dbo].[Roles] WHERE frenchName = 'Collaborateur' AND (deleted = 0 OR deleted IS NULL)";
     static final String INSERT_USER_SQL =
-            "INSERT INTO [dbo].[Users] (fullName, username, email, azure_upn, pays_id, isActive, role_id, created_at) "
-                    + "VALUES (?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET())";
+            "INSERT INTO [dbo].[Users] (fullName, username, email, azure_upn, pays_id, isActive, role_id, created_at, soldeConge, soldeMaladie, soldeTeletravail) "
+                    + "VALUES (?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET(), 0, 0, 0)";
     static final String UPDATE_MATRICULE_SQL = "UPDATE [dbo].[Users] SET employee_id = ? WHERE id = ?";
     private static final Pattern EMAIL = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
 

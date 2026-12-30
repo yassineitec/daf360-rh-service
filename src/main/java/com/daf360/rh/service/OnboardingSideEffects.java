@@ -2,6 +2,7 @@ package com.daf360.rh.service;
 
 import com.daf360.rh.domain.Candidate;
 import com.daf360.rh.domain.EmployeeProfile;
+import com.daf360.rh.dto.lifecycle.ContractDetailDto;
 import com.daf360.rh.dto.lifecycle.CreateContractRequest;
 import com.daf360.rh.lifecycle.EmployeeLifecycleService;
 import lombok.RequiredArgsConstructor;
@@ -53,7 +54,8 @@ import org.springframework.transaction.interceptor.TransactionAspectSupport;
  * Marking the transaction rollback-only from its own boundary makes that commit a silent
  * rollback.
  *
- * <p>Each method returns {@code true} on success and logs the full throwable on failure. The
+ * <p>Each method returns {@code true} (the contract itself, for {@link #createContract}) on
+ * success and logs the full throwable on failure. The
  * throwable, not {@code ex.getMessage()}: the message alone is what made the original incident
  * impossible to diagnose from the logs.
  */
@@ -67,39 +69,67 @@ public class OnboardingSideEffects {
     private final ItAssetAssignmentService assetAssignmentService;
 
     /**
-     * The lifecycle contract for a freshly onboarded employee.
+     * Throws when {@link #createContract} would refuse this contract. Runs INSIDE the onboarding's
+     * transaction, on purpose: nothing is saved and RH reads the reason on the wizard.
+     */
+    public void checkContract(CreateContractRequest req, EmployeeProfile profile) {
+        lifecycleService.checkCreatable(req, profile);
+    }
+
+    /**
+     * The lifecycle contract for a freshly onboarded employee; null when it could not be created.
      *
+     * The usual refusals were already raised by {@link #checkContract}, before anything was saved.
      * A failure leaves a complete profile with no contract row, which is recoverable: the
      * Contrats tab of {@code /rh/profiles/:id} can create one. Losing the whole onboarding to
      * it is not.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public boolean createContract(CreateContractRequest req, EmployeeProfile profile,
-                                  Long hrOfficerId) {
+    public ContractDetailDto createContract(CreateContractRequest req, EmployeeProfile profile,
+                                            Long hrOfficerId) {
         try {
             var created = lifecycleService.createContractFromBridge(req, hrOfficerId);
             log.info("Onboarding created contract {} for profile {} — préavis {} j",
                     created.getId(), profile.getId(), created.getNoticePeriodDays());
-            return true;
+            return created;
         } catch (Exception ex) {
             log.warn("Could not create the lifecycle contract for profile {} during onboarding"
                      + " — the profile is complete but has no contract row.", profile.getId(), ex);
             rollbackQuietly();
-            return false;
+            return null;
         }
     }
 
-    /** Turns the contract PDF staged against the candidate into a document on the profile. */
+    /**
+     * Turns the contract PDF staged against the candidate into a document on the profile.
+     * Returns the document id; null when it could not be registered.
+     */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public boolean linkContractDocument(Long profileId, String url, String name, Long hrOfficerId) {
+    public Long linkContractDocument(Long profileId, String url, String name, Long hrOfficerId) {
         try {
-            documentService.registerStagedDocument(profileId, url, name, "CONTRACT_SIGNED", hrOfficerId);
-            return true;
+            return documentService.registerStagedDocument(profileId, url, name, "CONTRACT_SIGNED", hrOfficerId);
         } catch (Exception ex) {
             // The file is on disk either way; losing the row is recoverable by re-uploading.
             log.warn("Could not attach the signed contract to profile {}", profileId, ex);
             rollbackQuietly();
-            return false;
+            return null;
+        }
+    }
+
+    /**
+     * Marks the contract as signed with that document, which starts it when its start date has
+     * come (V171). Null when it failed: the contract stays in Recrutement and RH attaches the
+     * signed contract from the Contrats tab.
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public ContractDetailDto signContract(Long contractId, Long documentId, Long hrOfficerId) {
+        try {
+            return lifecycleService.attachSignedContract(contractId, documentId, hrOfficerId,
+                    "Contrat signé joint pendant l'onboarding.");
+        } catch (Exception ex) {
+            log.warn("Could not mark contract {} as signed with document {}", contractId, documentId, ex);
+            rollbackQuietly();
+            return null;
         }
     }
 

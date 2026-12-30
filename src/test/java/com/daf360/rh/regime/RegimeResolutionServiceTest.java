@@ -373,4 +373,79 @@ class RegimeResolutionServiceTest {
 
         assertThat(service.resolveLevelsForPays(PAYS_ID, List.of(p), Map.of())).isEmpty();
     }
+
+    // ── Timelines over a period ──────────────────────────────────────────────
+
+    @Test
+    void resolveTimelines_changesOfRegime_areSplitIntoSpans() {
+        LocalDate from = LocalDate.of(2026, 6, 1), to = LocalDate.of(2026, 6, 30);
+        regimeS.setSeasonalFrom(LocalDate.of(2026, 6, 20));
+        regimeS.setSeasonalTo(LocalDate.of(2026, 6, 25));
+        when(regimeRepo.findByPaysIdAndSeasonalFromIsNotNull(PAYS_ID)).thenReturn(List.of(regimeS));
+        when(personalRepo.findOverlappingForProfiles(any(), eq(from), eq(to)))
+                .thenReturn(List.of(personal(1L, regimeA, LocalDate.of(2026, 6, 10), null)));
+        when(roleAssignRepo.findOverlappingForPays(PAYS_ID, from, to)).thenReturn(List.of());
+        when(regimeRepo.findFirstByPaysIdAndIsDefaultTrueAndIsActiveTrue(PAYS_ID)).thenReturn(Optional.of(regimeB));
+
+        var out = service.resolveTimelines(PAYS_ID, List.of(baseProfile), Map.of(USER_ID, ROLE_ID), from, to);
+
+        assertThat(out.byProfile().get(PROFILE_ID)).containsExactly(
+                new RegimeResolutionService.RegimeSpan(from, LocalDate.of(2026, 6, 9), REGIME_B),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 10), LocalDate.of(2026, 6, 19), REGIME_A),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 20), LocalDate.of(2026, 6, 25), REGIME_S),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 26), to, REGIME_A));
+        assertThat(out.regimes()).containsOnlyKeys(REGIME_A, REGIME_B, REGIME_S);
+    }
+
+    @Test
+    void resolveTimelines_roleThenNothing() {
+        LocalDate from = LocalDate.of(2026, 6, 1), to = LocalDate.of(2026, 6, 10);
+        RegimeRoleAssignment r = role(1L, regimeA);
+        r.setEffectiveTo(LocalDate.of(2026, 6, 4));
+        when(roleAssignRepo.findOverlappingForPays(PAYS_ID, from, to)).thenReturn(List.of(r));
+        when(regimeRepo.findFirstByPaysIdAndIsDefaultTrueAndIsActiveTrue(PAYS_ID)).thenReturn(Optional.empty());
+
+        var out = service.resolveTimelines(PAYS_ID, List.of(baseProfile), Map.of(USER_ID, ROLE_ID), from, to);
+
+        assertThat(out.byProfile().get(PROFILE_ID)).containsExactly(
+                new RegimeResolutionService.RegimeSpan(from, LocalDate.of(2026, 6, 4), REGIME_A));
+    }
+
+    @Test
+    void resolveTimelines_personalOverRoleOverDefault() {
+        LocalDate from = LocalDate.of(2026, 6, 1), to = LocalDate.of(2026, 6, 30);
+        WorkingTimeRegime regimeC = WorkingTimeRegime.builder().id(400L).paysId(PAYS_ID).code("C").labelFr("C")
+                .labelEn("C").isActive(true).build();
+        RegimeRoleAssignment byRole = role(1L, regimeC);
+        byRole.setEffectiveFrom(LocalDate.of(2026, 6, 5));
+        when(personalRepo.findOverlappingForProfiles(any(), eq(from), eq(to))).thenReturn(List.of(
+                personal(1L, regimeA, LocalDate.of(2026, 6, 10), LocalDate.of(2026, 6, 20))));
+        when(roleAssignRepo.findOverlappingForPays(PAYS_ID, from, to)).thenReturn(List.of(byRole));
+        when(regimeRepo.findFirstByPaysIdAndIsDefaultTrueAndIsActiveTrue(PAYS_ID)).thenReturn(Optional.of(regimeB));
+
+        var out = service.resolveTimelines(PAYS_ID, List.of(baseProfile), Map.of(USER_ID, ROLE_ID), from, to);
+
+        assertThat(out.byProfile().get(PROFILE_ID)).containsExactly(
+                new RegimeResolutionService.RegimeSpan(from, LocalDate.of(2026, 6, 4), REGIME_B),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 5), LocalDate.of(2026, 6, 9), 400L),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 10), LocalDate.of(2026, 6, 20), REGIME_A),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 21), to, 400L));
+    }
+
+    @Test
+    void resolveTimelines_aDeletedRegimeKeepsTheDaysBeforeItsDeletion() {
+        LocalDate from = LocalDate.of(2026, 6, 1), to = LocalDate.of(2026, 6, 30);
+        regimeA.setIsActive(false);
+        regimeA.setUpdatedAt(LocalDate.of(2026, 6, 12).atTime(9, 0));
+        when(personalRepo.findOverlappingForProfiles(any(), eq(from), eq(to)))
+                .thenReturn(List.of(personal(1L, regimeA, LocalDate.of(2026, 1, 1), null)));
+        when(roleAssignRepo.findOverlappingForPays(PAYS_ID, from, to)).thenReturn(List.of());
+        when(regimeRepo.findFirstByPaysIdAndIsDefaultTrueAndIsActiveTrue(PAYS_ID)).thenReturn(Optional.of(regimeB));
+
+        var out = service.resolveTimelines(PAYS_ID, List.of(baseProfile), Map.of(), from, to);
+
+        assertThat(out.byProfile().get(PROFILE_ID)).containsExactly(
+                new RegimeResolutionService.RegimeSpan(from, LocalDate.of(2026, 6, 11), REGIME_A),
+                new RegimeResolutionService.RegimeSpan(LocalDate.of(2026, 6, 12), to, REGIME_B));
+    }
 }

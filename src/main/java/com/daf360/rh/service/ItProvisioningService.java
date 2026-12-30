@@ -59,8 +59,8 @@ public class ItProvisioningService {
         "SELECT id FROM [dbo].[Roles] WHERE frenchName = 'Collaborateur' AND (deleted = 0 OR deleted IS NULL)";
 
     private static final String INSERT_USER_SQL =
-        "INSERT INTO [dbo].[Users] (fullName, username, email, azure_upn, pays_id, isActive, role_id, created_at) " +
-        "VALUES (?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET())";
+        "INSERT INTO [dbo].[Users] (fullName, username, email, azure_upn, pays_id, isActive, role_id, created_at, soldeConge, soldeMaladie, soldeTeletravail) " +
+        "VALUES (?, ?, ?, ?, ?, 1, ?, SYSDATETIMEOFFSET(), 0, 0, 0)";
 
     private static final String UPDATE_MATRICULE_SQL =
         "UPDATE [dbo].[Users] SET employee_id = ? WHERE id = ?";

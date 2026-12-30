@@ -44,4 +44,19 @@ public class ContractListDto {
     private Boolean dossierLocked;
     private String referenceContrat;
     private OffsetDateTime createdAt;
+
+    // ── Process (2026-11-30, spec « Cycle de vie ») ──────────────────────────
+    private Long paysId;
+    /** The process steps RH can take now on this contract (start, sign, return…). */
+    private java.util.List<ContractProcessOptionDto> processActions;
+    /** CDI / CDD / CIVP not started yet and without its signed contract: nothing starts it (V171). */
+    private boolean awaitingSignature;
+    /** CDD: renewals done / allowed (country setting, spec default 1). */
+    private Integer cddRenouvellementCount;
+    private Integer cddMaxRenewals;
+    /** Détachement: origin and host entities (pays ids), and the contract it is attached to. */
+    private Long detachementEntiteOrigineId;
+    private Long detachementEntiteAccueilId;
+    private Long detachementOrigineContractId;
+    private String endReasonCode;
 }

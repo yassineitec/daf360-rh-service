@@ -25,6 +25,8 @@ public class SaveDraftRequest {
     private BigDecimal agreedNetSalary;
     private String     contractDocumentUrl;
     private String     contractDocumentName;
+    private String     civpAnetiReference;
+    private LocalDate  civpConventionDate;
     // Section 3 — Regime
     private Long regimeTemplateId;
     private LocalDate regimeStartDate;

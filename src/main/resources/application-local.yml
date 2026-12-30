@@ -42,6 +42,9 @@ management:
       enabled: false
 
 app:
+  # Payroll running in Docker on this machine: the salary agreed at hiring is sent there at the
+  # end of the onboarding (also used by the closed-month check and the module sync).
+  payroll-api-base-url: ${PAYROLL_API_BASE_URL:http://localhost:8893}
   # Both of these must agree with the portal's own local profile, because the portal is
   # what SIGNS the token this service validates:
   #  - jwt-secret is the HS256 key of the `daf360_rh` cookie. It was still the generic

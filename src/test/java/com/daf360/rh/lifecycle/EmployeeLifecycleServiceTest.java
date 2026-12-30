@@ -41,6 +41,7 @@ class EmployeeLifecycleServiceTest {
     @Mock EmployeeProfileRepository               profileRepo;
     @Mock LifecycleStateMachine                   stateMachine;
     @Mock NotificationRoutingService              notificationRoutingService;
+    @Mock EmployeeDocumentRepository              documentRepo;
     @Mock JdbcTemplate                            jdbc;
     @Mock ObjectMapper                            objectMapper;
     /** Stands in for the CONTRACT_TYPE list: a code is stored as is and is its own nature. */
@@ -58,6 +59,8 @@ class EmployeeLifecycleServiceTest {
         lenient().when(contractTypeRefs.toStored(anyString(), any())).thenAnswer(i -> i.getArgument(0));
         lenient().when(contractTypeRefs.natureOf(anyString(), any())).thenAnswer(i -> i.getArgument(0));
         lenient().when(configRepo.findForNature(any(), any())).thenCallRealMethod();
+        lenient().when(configRepo.findForType(any(), any(), any())).thenCallRealMethod();
+        lenient().when(configRepo.findFirstByContractTypeCodeOrderByIdAsc(any())).thenCallRealMethod();
 
         profile = EmployeeProfile.builder()
             .id(10L)
@@ -79,6 +82,12 @@ class EmployeeLifecycleServiceTest {
             .civpMaxAge(30).civpMaxDurationMonths(12).civpAnetiRequired(true).build();
     }
 
+    /** The document 77 exists and is not deleted. */
+    private void signedDocumentExists() {
+        when(documentRepo.findById(77L)).thenReturn(Optional.of(
+            com.daf360.rh.domain.EmployeeDocument.builder().id(77L).isDeleted(false).build()));
+    }
+
     // ── 1. Create CDI — happy path ────────────────────────────────────────────
 
     @Test
@@ -95,7 +104,8 @@ class EmployeeLifecycleServiceTest {
         dto.setEmployeeProfileId(10L);
         dto.setPaysId(1L);
         dto.setContractTypeCode("CDI");
-        dto.setDateDebut(LocalDate.of(2026, 7, 1));
+        // Future start: the contract waits in RECRUTEMENT until its start date (ContractStartJob).
+        dto.setDateDebut(LocalDate.now().plusDays(30));
         dto.setReferenceContrat("CDI-001");
 
         ContractDetailDto result = service.createContract(dto, 1L);
@@ -129,6 +139,33 @@ class EmployeeLifecycleServiceTest {
         assertThatThrownBy(() -> service.createContract(dto, 1L))
             .isInstanceOf(BusinessRuleException.class)
             .hasMessageContaining("moins de 30 ans");
+    }
+
+    // ── Onboarding pre-check: refuses before anything is written ─────────────
+
+    @Test
+    void checkCreatable_cddWithoutEndDate_refusedAndNothingSaved() {
+        when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDD")).thenReturn(Optional.of(cddConfig));
+        CreateContractRequest dto = new CreateContractRequest();
+        dto.setPaysId(1L);
+        dto.setContractTypeCode("CDD");
+        dto.setDateDebut(LocalDate.now());
+
+        // The onboarding checks before the profile is saved: it may have no id yet.
+        assertThatThrownBy(() -> service.checkCreatable(dto, new EmployeeProfile()))
+            .isInstanceOf(BusinessRuleException.class)
+            .hasMessageContaining("date de fin");
+
+        dto.setDateFinPrevue(LocalDate.now().plusMonths(6));
+        assertThatCode(() -> service.checkCreatable(dto, new EmployeeProfile())).doesNotThrowAnyException();
+        verify(contractRepo, never()).save(any());
+    }
+
+    @Test
+    void transitionRequest_isReadableFromJson() throws Exception {
+        TransitionRequest r = new ObjectMapper().readValue(
+            "{\"newStatus\":\"PERIODE_ESSAI\",\"actionCode\":\"START_CONTRACT\"}", TransitionRequest.class);
+        assertThat(r.getNewStatus()).isEqualTo("PERIODE_ESSAI");
     }
 
     // ── 3. Create CIVP — missing ANETI ref → exception ───────────────────────
@@ -238,7 +275,7 @@ class EmployeeLifecycleServiceTest {
 
         assertThatThrownBy(() -> service.createContract(dto, 1L))
             .isInstanceOf(BusinessRuleException.class)
-            .hasMessageContaining("renouvelé qu'une seule fois");
+            .hasMessageContaining("nombre maximal de renouvellements (1)");
     }
 
     // ── 7. Transition — valid → saves new status ──────────────────────────────
@@ -248,9 +285,11 @@ class EmployeeLifecycleServiceTest {
         EmployeeContract contract = EmployeeContract.builder()
             .id(200L).contractTypeId("CDI")
             .currentStatusCode("RECRUTEMENT")
+            .signedDocumentId(77L)
             .dossierLocked(false)
             .paysId(1L).employeeProfile(profile).build();
 
+        signedDocumentExists();
         when(contractRepo.findById(200L)).thenReturn(Optional.of(contract));
         when(stateMachine.isTransitionAllowed("CDI", "RECRUTEMENT", "PERIODE_ESSAI")).thenReturn(true);
         when(contractRepo.save(any())).thenReturn(contract);
@@ -371,9 +410,10 @@ class EmployeeLifecycleServiceTest {
         RenewCDDRequest dto = new RenewCDDRequest();
         dto.setNewDateFin(LocalDate.now().plusYears(1));
 
+        // No config row: the spec default applies — 1 renewal.
         assertThatThrownBy(() -> service.renewCDD(300L, dto, 1L))
             .isInstanceOf(BusinessRuleException.class)
-            .hasMessageContaining("seul renouvellement");
+            .hasMessageContaining("maximum atteint (1");
     }
 
     // ── 13. Convert CDD to CDI — creates new CDI contract ────────────────────
@@ -398,12 +438,254 @@ class EmployeeLifecycleServiceTest {
         when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDI")).thenReturn(Optional.of(cdiConfig));
 
         ConvertToCDIRequest dto = new ConvertToCDIRequest();
-        dto.setCdiStartDate(LocalDate.of(2026, 7, 1));
+        LocalDate cdiStart = LocalDate.now().plusDays(15);
+        dto.setCdiStartDate(cdiStart);
 
         ContractDetailDto result = service.convertToCDI(400L, dto, 1L);
 
         assertThat(result.getContractTypeCode()).isEqualTo("CDI");
         assertThat(result.getCurrentStatusCode()).isEqualTo("RECRUTEMENT");
+        // The CDD is closed: kept in the history, inactive (no alert), ended the day before the CDI.
+        assertThat(cdd.getCurrentStatusCode()).isEqualTo("CONVERSION_CDI");
+        assertThat(cdd.getIsActive()).isFalse();
+        assertThat(cdd.getDateFinReelle()).isEqualTo(cdiStart.minusDays(1));
+    }
+
+    // ── Process (2026-11-30) ──────────────────────────────────────────────────
+
+    @Test
+    void createCDI_startDateReached_waitsForTheSignedContractThenEntersTrial() {
+        when(profileRepo.findById(10L)).thenReturn(Optional.of(profile));
+        when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDI")).thenReturn(Optional.of(cdiConfig));
+        when(contractRepo.save(any())).thenAnswer(inv -> {
+            EmployeeContract c = inv.getArgument(0);
+            if (c.getId() == null) c.setId(110L);
+            return c;
+        });
+
+        CreateContractRequest dto = new CreateContractRequest();
+        dto.setEmployeeProfileId(10L);
+        dto.setPaysId(1L);
+        dto.setContractTypeCode("CDI");
+        dto.setDateDebut(LocalDate.now());
+
+        ContractDetailDto waiting = service.createContract(dto, 1L);
+        assertThat(waiting.getCurrentStatusCode()).isEqualTo("RECRUTEMENT");
+        assertThat(waiting.isAwaitingSignature()).isTrue();
+
+        ArgumentCaptor<EmployeeContract> saved = ArgumentCaptor.forClass(EmployeeContract.class);
+        verify(contractRepo, atLeastOnce()).save(saved.capture());
+        when(contractRepo.findById(110L)).thenReturn(Optional.of(saved.getValue()));
+        signedDocumentExists();
+
+        ContractDetailDto result = service.attachSignedContract(110L, 77L, 1L, null);
+
+        assertThat(result.getCurrentStatusCode()).isEqualTo("PERIODE_ESSAI");
+        assertThat(result.isAwaitingSignature()).isFalse();
+        assertThat(profile.getIsOnProbation()).isTrue();
+        assertThat(profile.getProbationEndDate()).isEqualTo(LocalDate.now().plusDays(30));
+    }
+
+    @Test
+    void createCDI_withoutTrial_startsActifOnceSigned() {
+        when(profileRepo.findById(10L)).thenReturn(Optional.of(profile));
+        when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDI")).thenReturn(Optional.of(cdiConfig));
+        when(contractRepo.save(any())).thenAnswer(inv -> {
+            EmployeeContract c = inv.getArgument(0);
+            if (c.getId() == null) c.setId(111L);
+            return c;
+        });
+
+        CreateContractRequest dto = new CreateContractRequest();
+        dto.setEmployeeProfileId(10L);
+        dto.setPaysId(1L);
+        dto.setContractTypeCode("CDI");
+        dto.setDateDebut(LocalDate.now().minusDays(3));
+        dto.setNoTrialPeriod(true);
+
+        assertThat(service.createContract(dto, 1L).getCurrentStatusCode()).isEqualTo("RECRUTEMENT");
+
+        ArgumentCaptor<EmployeeContract> saved = ArgumentCaptor.forClass(EmployeeContract.class);
+        verify(contractRepo, atLeastOnce()).save(saved.capture());
+        when(contractRepo.findById(111L)).thenReturn(Optional.of(saved.getValue()));
+        signedDocumentExists();
+        assertThat(service.attachSignedContract(111L, 77L, 1L, null).getCurrentStatusCode()).isEqualTo("ACTIF");
+    }
+
+    private EmployeeContract waiting(String nature, LocalDate start, Long signedDocumentId) {
+        return EmployeeContract.builder()
+            .id(120L).contractTypeId(nature).currentStatusCode("RECRUTEMENT")
+            .dateDebut(start).signedDocumentId(signedDocumentId).dossierLocked(false)
+            .paysId(1L).employeeProfile(profile).build();
+    }
+
+    @Test
+    void unsignedContract_isStartedByNothing() {
+        EmployeeContract c = waiting("CDD", LocalDate.now().minusDays(1), null);
+        when(contractRepo.findById(120L)).thenReturn(Optional.of(c));
+        when(stateMachine.isTransitionAllowed("CDD", "RECRUTEMENT", "ACTIF")).thenReturn(true);
+
+        // The 07:30 job
+        assertThat(service.startDueContract(120L, LocalDate.now())).isFalse();
+        // « Démarrer »
+        assertThatThrownBy(() -> service.startContract(c, 1L, null))
+            .isInstanceOf(BusinessRuleException.class).hasMessageContaining("contrat signé");
+        // The generic transition
+        assertThatThrownBy(() -> service.transitionState(120L, TransitionRequest.builder()
+                .newStatus("ACTIF").actionCode("X").build(), 1L))
+            .isInstanceOf(BusinessRuleException.class).hasMessageContaining("contrat signé");
+        assertThat(c.getCurrentStatusCode()).isEqualTo("RECRUTEMENT");
+    }
+
+    @Test
+    void deletedSignedDocument_doesNotCount() {
+        EmployeeContract c = waiting("CIVP", LocalDate.now(), 77L);
+        when(documentRepo.findById(77L)).thenReturn(Optional.of(
+            com.daf360.rh.domain.EmployeeDocument.builder().id(77L).isDeleted(true).build()));
+        assertThat(service.awaitsSignature(c)).isTrue();
+    }
+
+    @Test
+    void signedBeforeTheStartDate_waitsForThatDate() {
+        EmployeeContract c = waiting("CDI", LocalDate.now().plusDays(10), null);
+        when(contractRepo.findById(120L)).thenReturn(Optional.of(c));
+        signedDocumentExists();
+
+        ContractDetailDto result = service.attachSignedContract(120L, 77L, 1L, null);
+
+        assertThat(result.getCurrentStatusCode()).isEqualTo("RECRUTEMENT");
+        assertThat(result.isAwaitingSignature()).isFalse();
+        assertThat(service.startDueContract(120L, LocalDate.now().plusDays(10))).isTrue();
+        assertThat(c.getCurrentStatusCode()).isEqualTo("ACTIF");
+    }
+
+    @Test
+    void signContractStep_isOfferedOnlyAheadOfTheStartDate() {
+        assertThat(service.availableActions(waiting("CDI", LocalDate.now().plusDays(5), null)))
+            .containsExactly(ContractProcessAction.SIGN_CONTRACT, ContractProcessAction.START_CONTRACT,
+                ContractProcessAction.CANCEL_CONTRACT);
+        assertThat(service.availableActions(waiting("CDI", LocalDate.now(), null)))
+            .containsExactly(ContractProcessAction.START_CONTRACT, ContractProcessAction.CANCEL_CONTRACT);
+        // A stage keeps its own signature step.
+        assertThat(service.availableActions(waiting("STAGE", LocalDate.now(), null)))
+            .containsExactly(ContractProcessAction.SIGN_CONVENTION);
+        assertThat(service.awaitsSignature(waiting("STAGE", LocalDate.now(), null))).isFalse();
+    }
+
+    @Test
+    void signedContract_canNoLongerBeCancelled() {
+        signedDocumentExists();
+        assertThat(service.availableActions(waiting("CDI", LocalDate.now().plusDays(5), 77L)))
+            .containsExactly(ContractProcessAction.START_CONTRACT);
+    }
+
+    @Test
+    void cancelUnsigned_closesTheContract_andClearsTheProfile() {
+        LocalDate start = LocalDate.now().plusDays(5);
+        EmployeeContract c = waiting("CDD", start, null);
+        profile.setCurrentContractId(120L);
+        profile.setIsOnProbation(true);
+        profile.setProbationEndDate(start.plusDays(14));
+        profile.setContractEndDate(start.plusMonths(6));
+        when(contractRepo.findById(120L)).thenReturn(Optional.of(c));
+        when(profileRepo.findById(10L)).thenReturn(Optional.of(profile));
+        ContractProcessService process = new ContractProcessService(contractRepo, profileRepo, contractTypeRefs, service, null);
+        com.daf360.rh.dto.lifecycle.ContractProcessRequest req = new com.daf360.rh.dto.lifecycle.ContractProcessRequest();
+        req.setAction("CANCEL_CONTRACT");
+
+        assertThatThrownBy(() -> process.perform(120L, req, null, 1L)).hasMessageContaining("motif");
+        assertThat(c.getIsActive()).isTrue();
+
+        req.setCommentaire("Désistement");
+        ContractDetailDto result = process.perform(120L, req, null, 1L);
+
+        assertThat(result.getCurrentStatusCode()).isEqualTo("ANNULE");
+        assertThat(result.getIsActive()).isFalse();
+        assertThat(result.getDateFinReelle()).isEqualTo(start);
+        assertThat(profile.getLifecycleStatusCode()).isEqualTo("ANNULE");
+        assertThat(profile.getIsOnProbation()).isFalse();
+        assertThat(profile.getProbationEndDate()).isNull();
+        assertThat(profile.getContractEndDate()).isNull();
+        // Nothing starts it any more, and it cannot be cancelled twice.
+        assertThat(service.startDueContract(120L, start)).isFalse();
+        assertThatThrownBy(() -> process.perform(120L, req, null, 1L)).isInstanceOf(BusinessRuleException.class);
+    }
+
+    @Test
+    void cddTrial_isOneDayPerWeek_cappedAtTwoWeeksUpToSixMonths() {
+        LocalDate start = LocalDate.of(2027, 1, 4);
+        // 6 months = 26 weeks → 26 days, capped at 14.
+        assertThat(service.calculateTrialEndDate(start, start.plusMonths(6), "CDD", false, cddConfig))
+            .isEqualTo(start.plusDays(14));
+        // 2 months ≈ 8 weeks → 8 days.
+        assertThat(service.calculateTrialEndDate(start, start.plusWeeks(8), "CDD", false, cddConfig))
+            .isEqualTo(start.plusDays(8));
+        // 12 months: long CDD → cap 30.
+        assertThat(EmployeeLifecycleService.cddTrialDays(start, start.plusMonths(12), cddConfig)).isEqualTo(30);
+        // 3 weeks → 3 days.
+        assertThat(EmployeeLifecycleService.cddTrialDays(start, start.plusWeeks(3), cddConfig)).isEqualTo(3);
+    }
+
+    @Test
+    void renewCDD_alreadyRenewed_canBeRenewedAgainUnderTheCountryMaximum() {
+        cddConfig.setCddMaxRenewals(2);
+        EmployeeContract contract = EmployeeContract.builder()
+            .id(310L).contractTypeId("CDD")
+            .currentStatusCode("RENOUVELLEMENT_CDD")
+            .cddRenouvellementCount(1)
+            .dateFinPrevue(LocalDate.now().plusDays(30))
+            .paysId(1L).employeeProfile(profile).build();
+        when(contractRepo.findById(310L)).thenReturn(Optional.of(contract));
+        when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDD")).thenReturn(Optional.of(cddConfig));
+        when(contractRepo.save(any())).thenReturn(contract);
+
+        RenewCDDRequest dto = new RenewCDDRequest();
+        dto.setNewDateFin(LocalDate.now().plusDays(200));
+        service.renewCDD(310L, dto, 1L);
+
+        assertThat(contract.getCddRenouvellementCount()).isEqualTo(2);
+        assertThat(contract.getDateFinPrevue()).isEqualTo(LocalDate.now().plusDays(200));
+    }
+
+    @Test
+    void cddRules_comeFromTheContractTypeRow_beforeTheNatureRow() {
+        // V170: the type « 42 » (a CDD) has its own row allowing 3 renewals; the nature row says 1.
+        ContractTypeConfig typeRow = ContractTypeConfig.builder()
+            .id(9L).paysId(1L).contractTypeCode("CDD").contractTypeValueId(42L).cddMaxRenewals(3).build();
+        lenient().when(configRepo.findByPaysIdAndContractTypeValueId(1L, 42L)).thenReturn(Optional.of(typeRow));
+        lenient().when(configRepo.findByPaysIdAndContractTypeCode(1L, "CDD")).thenReturn(Optional.of(cddConfig));
+
+        EmployeeContract ofType   = EmployeeContract.builder().paysId(1L).contractTypeId("42").build();
+        EmployeeContract legacy   = EmployeeContract.builder().paysId(1L).contractTypeId("CDD").build();
+        EmployeeContract otherTyp = EmployeeContract.builder().paysId(1L).contractTypeId("43").build();
+
+        assertThat(service.cddMaxRenewals(ofType)).isEqualTo(3);
+        assertThat(service.cddMaxRenewals(legacy)).isEqualTo(1);     // code stored: nature row
+        assertThat(service.cddMaxRenewals(otherTyp)).isEqualTo(1);   // no row of its own: nature row
+    }
+
+    @Test
+    void stateMachine_followsTheSpec() {
+        LifecycleStateMachine m = new LifecycleStateMachine();
+        assertThat(m.isTransitionAllowed("CDD", "RENOUVELLEMENT_CDD", "CONVERSION_CDI")).isTrue();
+        assertThat(m.isTransitionAllowed("CDD", "RENOUVELLEMENT_CDD", "RENOUVELLEMENT_CDD")).isTrue();
+        assertThat(m.isTransitionAllowed("CDI", "RECRUTEMENT", "ACTIF")).isTrue();
+        assertThat(m.isTransitionAllowed("DETACHEMENT", "ACCORD_DETACHEMENT", "DETACHEMENT_ACTIF")).isTrue();
+        assertThat(m.isTransitionAllowed("DETACHEMENT", "DETACHEMENT_ACTIF", "INTEGRATION_DEFINITIVE")).isTrue();
+        assertThat(m.isTransitionAllowed("DETACHEMENT", "DETACHEMENT_ACTIF", "RUPTURE_ACCORD")).isTrue();
+        assertThat(m.isTransitionAllowed("FREELANCE", "SOURCING_PRESTATAIRE", "MISSION_ACTIVE")).isFalse();
+        assertThat(m.isTransitionAllowed("FREELANCE", "CONTRAT_PRESTATION", "MISSION_ACTIVE")).isTrue();
+    }
+
+    @Test
+    void processActions_perNatureAndStatus() {
+        assertThat(ContractProcessAction.available("CDD", "RECRUTEMENT")).containsExactly(
+            ContractProcessAction.SIGN_CONTRACT, ContractProcessAction.START_CONTRACT,
+            ContractProcessAction.CANCEL_CONTRACT);
+        assertThat(ContractProcessAction.available("STAGE", "RECRUTEMENT")).containsExactly(ContractProcessAction.SIGN_CONVENTION);
+        assertThat(ContractProcessAction.available("DETACHEMENT", "DETACHEMENT_ACTIF")).containsExactly(
+            ContractProcessAction.RETURN_TO_ORIGIN, ContractProcessAction.INTEGRATE, ContractProcessAction.BREAK_AGREEMENT);
+        assertThat(ContractProcessAction.available("CDI", "ACTIF")).isEmpty();
     }
 
     // ── 14. logTransition — repo failure does not throw ──────────────────────

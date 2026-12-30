@@ -325,6 +325,26 @@ class CdiConversionServiceTest {
     // ── Cancel / conversion hooks ─────────────────────────────────────────────
 
     @Test
+    void cancelApproved_isForRhOnly_withAReason_andNotOnceConverted() {
+        CdiConversionRequest r = pending(CdiConversionStatus.APPROVED, null);
+        loginAs(REQUESTER, CdiConversionService.REQUEST);
+        assertThrows(AppException.class, () -> service.cancel(1L, "Budget", REQUESTER));
+        assertFalse(service.get(1L, REQUESTER).canCancel());
+
+        loginAs(HR, CdiConversionService.HR);
+        assertTrue(service.get(1L, HR).canCancel());
+        assertThrows(BusinessRuleException.class, () -> service.cancel(1L, " ", HR));
+        assertEquals(CdiConversionStatus.APPROVED, r.getStatus());
+        assertEquals("CANCELLED", service.cancel(1L, "Budget", HR).status());
+        assertEquals("CDI_CONVERSION_CANCELLED", lastEvent());
+
+        CdiConversionRequest converted = pending(CdiConversionStatus.APPROVED, null);
+        converted.setConvertedContractId(12L);
+        assertThrows(BusinessRuleException.class, () -> service.cancel(1L, "Budget", HR));
+        assertFalse(service.get(1L, HR).canCancel());
+    }
+
+    @Test
     void cancel_byAStranger_isForbidden_byTheRequester_works() {
         pending(CdiConversionStatus.SUBMITTED, null);
         loginAs(VALIDATOR, CdiConversionService.VALIDATE);
@@ -348,6 +368,24 @@ class CdiConversionServiceTest {
         service.markConverted(approved, 88L, LocalDate.of(2026, 11, 1), HR);
         assertEquals(88L, approved.getConvertedContractId());
         assertFalse(approved.isAwaitingConversion());
+    }
+
+    @Test
+    void conversionOnAnotherDate_tellsTheValidator_andOnlyThen() {
+        CdiConversionRequest r = pending(CdiConversionStatus.APPROVED, null);
+        r.setValidatedStartDate(LocalDate.of(2027, 1, 1));
+        r.setDecidedBy(VALIDATOR);
+
+        service.markConverted(r, 88L, LocalDate.of(2027, 1, 1), HR);
+        verify(notifications, never()).dispatchAfterCommit(any());
+
+        service.markConverted(r, 88L, LocalDate.of(2027, 3, 1), HR);
+        ArgumentCaptor<RoutingContext> ctx = ArgumentCaptor.forClass(RoutingContext.class);
+        verify(notifications).dispatchAfterCommit(ctx.capture());
+        assertEquals("CDI_CONVERSION_DATE_CHANGED", ctx.getValue().getEventCode());
+        assertEquals(VALIDATOR, ctx.getValue().getSubjectUserId());
+        assertEquals("01/01/2027", ctx.getValue().getTemplateVars().get("validatedDate"));
+        assertEquals("01/03/2027", ctx.getValue().getTemplateVars().get("startDate"));
     }
 
     @Test

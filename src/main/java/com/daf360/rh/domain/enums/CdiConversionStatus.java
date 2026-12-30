@@ -7,6 +7,7 @@ package com.daf360.rh.domain.enums;
  * SUBMITTED ──validator──► APPROVED | REJECTED
  *     └──validator: escalate──► ESCALATED ──arbiter──► APPROVED | REJECTED
  * SUBMITTED | ESCALATED ──requester / RH──► CANCELLED
+ * APPROVED, not converted ──RH──► CANCELLED
  * </pre>
  * APPROVED is a decision, not the conversion: RH carries it out afterwards from the
  * profile, which stamps {@code converted_contract_id} on the request.

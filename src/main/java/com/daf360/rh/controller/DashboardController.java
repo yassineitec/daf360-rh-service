@@ -21,7 +21,7 @@ import java.util.List;
  *   <li>aggregates and joiners (/stats, /workforce, /completion, /nouveaux-employes): the
  *       profile list readers ({@code PROFILE_ACCESS.LIST});</li>
  *   <li>/missing-documents: the dossier's Documents tab readers ({@code ProfileAccess.DOCUMENTS});</li>
- *   <li>/fin-periode-essai: the Contrats tab readers ({@code ProfileAccess.CONTRACTS});</li>
+ *   <li>/fin-periode-essai, /fin-contrat: the Contrats tab readers ({@code ProfileAccess.CONTRACTS});</li>
  *   <li>/anniversaires: whoever opens the page — {@code VIEW_DASHBOARD} (2026-12-11, V151; was
  *       every authenticated user) — day and month only, never the year.</li>
  * </ul>
@@ -71,6 +71,15 @@ public class DashboardController {
             @RequestParam(defaultValue = "30") int joursMax,
             @RequestParam(required = false) List<Long> paysId) {
         return ResponseEntity.ok(dashboardService.getProbationAlerts(joursMax, paysId));
+    }
+
+    /** Fixed-term contracts (every nature but CDI) ending within {@code joursMax} days. */
+    @GetMapping("/fin-contrat")
+    @PreAuthorize("@profileAccess.canReadContracts(authentication)")
+    public ResponseEntity<PreviewResponse<ContractEndAlertDto>> getContractEnds(
+            @RequestParam(defaultValue = "30") int joursMax,
+            @RequestParam(required = false) List<Long> paysId) {
+        return ResponseEntity.ok(dashboardService.getContractEndAlerts(joursMax, paysId));
     }
 
     @GetMapping("/anniversaires")

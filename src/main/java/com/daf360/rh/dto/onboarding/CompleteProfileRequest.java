@@ -37,6 +37,10 @@ public class CompleteProfileRequest {
     private String contractDocumentUrl;
     private String contractDocumentName;
 
+    /** CIVP only: the ANETI convention — mandatory where the entity's CIVP rules say so. */
+    private String    civpAnetiReference;
+    private LocalDate civpConventionDate;
+
     // Dimension FK IDs (V23) — optional, HR patches later via PATCH /profiles/{id}
     private Long   gradeId;
     private Long   disciplineId;

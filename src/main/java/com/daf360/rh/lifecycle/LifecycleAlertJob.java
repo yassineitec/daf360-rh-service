@@ -26,7 +26,7 @@ import java.util.concurrent.locks.ReentrantLock;
 /**
  * D3-102: daily alerts, at 08:00, before a contract ends (CONTRACT_EXPIRY) and before a trial
  * period ends (TRIAL_PERIOD_END). Lead times are per (pays, contract type), edited in
- * Administration › Échéances de contrat.
+ * Listes configurables › Type de contrat › « Échéances & règles » (per type since V170).
  *
  * <h3>Computed every run, not planned in advance</h3>
  * This job used to plan one row per contract when the contract was created and then only send
@@ -74,7 +74,14 @@ public class LifecycleAlertJob {
     /** The cron and the manual endpoint may overlap; a second run waits for nobody, it just declines. */
     private final ReentrantLock running = new ReentrantLock();
 
-    public record RunSummary(boolean ran, int due, int sent, int pending) {}
+    /**
+     * One run. {@code started}: contracts started by ContractStartJob just before, when the
+     * run was triggered by hand (Listes configurables › Type de contrat › « Lancer la vérification »).
+     */
+    public record RunSummary(boolean ran, int due, int sent, int pending, int started) {
+        public RunSummary(boolean ran, int due, int sent, int pending) { this(ran, due, sent, pending, 0); }
+        public RunSummary withStarted(int n) { return new RunSummary(ran, due, sent, pending, Math.max(n, 0)); }
+    }
 
     // @Transactional on both entry points: the scheduler and the controller each come in
     // through the proxy, and the inner call from scheduledRun does not. One transaction per
@@ -138,11 +145,12 @@ public class LifecycleAlertJob {
 
     private Optional<ContractTypeConfig> config(Map<String, Optional<ContractTypeConfig>> cache,
                                                 EmployeeContract c) {
-        // contract_type_code holds a CONTRACT_TYPE list id; config rows are keyed by its nature
-        // (CDI, CDD…), and a pays without its own row borrows the reference one.
+        // contract_type_code holds a CONTRACT_TYPE list id. Since V170 each type has its own
+        // rules per entity; a type without a row follows its nature's (CDI, CDD…), and a pays
+        // without that either borrows the reference one.
         String nature = lifecycleService.natureOf(c);
-        return cache.computeIfAbsent(c.getPaysId() + "|" + nature, k -> {
-            Optional<ContractTypeConfig> found = configRepo.findForNature(c.getPaysId(), nature);
+        return cache.computeIfAbsent(c.getPaysId() + "|" + c.getContractTypeId() + "|" + nature, k -> {
+            Optional<ContractTypeConfig> found = configRepo.findForType(c.getPaysId(), c.getContractTypeId(), nature);
             if (found.isEmpty()) {
                 log.warn("No contract_type_config for pays={} nature={} (type id {}) — default lead times used",
                     c.getPaysId(), nature, c.getContractTypeId());

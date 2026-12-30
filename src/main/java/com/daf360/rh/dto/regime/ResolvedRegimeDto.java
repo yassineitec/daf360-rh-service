@@ -68,6 +68,8 @@ public class ResolvedRegimeDto {
         private Integer durationMin;
         /** ALL | WEEKDAYS | WEEKEND | comma-separated day codes. */
         private String  appliesToDays;
+        /** AUTO | MANDATORY | OPTIONAL (break_templates.deduction_type): an OPTIONAL break is not deducted. */
+        private String  deductionType;
 
         public BreakWindow() {}
 

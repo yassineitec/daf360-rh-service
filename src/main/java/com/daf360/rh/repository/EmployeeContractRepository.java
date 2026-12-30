@@ -36,19 +36,33 @@ public interface EmployeeContractRepository extends JpaRepository<EmployeeContra
         @Param("horizon") LocalDate horizon);
 
     /**
-     * Active contracts still before trial validation whose trial end (initial or renewed)
-     * falls in [today, horizon]. The job picks the effective date of the two.
+     * Active contracts in their trial period whose trial end (initial or renewed) falls in
+     * [today, horizon]. A contract not started yet (RECRUTEMENT) has no trial to decide on. The job picks the effective date of the two.
      */
     @Query("""
         SELECT c FROM EmployeeContract c
         WHERE c.isActive = true
-        AND c.currentStatusCode IN ('RECRUTEMENT', 'PERIODE_ESSAI')
+        AND c.currentStatusCode = 'PERIODE_ESSAI'
         AND ((c.dateFinPeriodeEssai BETWEEN :today AND :horizon)
           OR (c.periodeEssaiRenouvelee = true AND c.dateFinPeRenouvellement BETWEEN :today AND :horizon))
         """)
     List<EmployeeContract> findTrialPeriodsEnding(
         @Param("today") LocalDate today,
         @Param("horizon") LocalDate horizon);
+
+    /**
+     * Contracts waiting to start whose start date has come — ContractStartJob. Which of them
+     * actually start is the service's call (a stage without convention does not).
+     */
+    @Query("""
+        SELECT c.id FROM EmployeeContract c
+        WHERE c.isActive = true
+        AND (c.dossierLocked = false OR c.dossierLocked IS NULL)
+        AND c.currentStatusCode IN ('RECRUTEMENT', 'CONVENTION_SIGNEE', 'CONTRAT_PRESTATION', 'ACCORD_DETACHEMENT')
+        AND c.dateDebut IS NOT NULL
+        AND c.dateDebut <= :today
+        """)
+    List<Long> findIdsWaitingToStart(@Param("today") LocalDate today);
 
     /** Contracts currently in trial period that have passed their end date. */
     @Query("""

@@ -1,5 +1,6 @@
 package com.daf360.rh.service.document;
 
+import com.daf360.rh.exception.BusinessRuleException;
 import com.daf360.rh.service.EmployeeDocumentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -169,6 +170,15 @@ public class DocumentTypeService {
     // ── Administration ────────────────────────────────────────────────────────
 
     /**
+     * Codes the application itself files documents with: RIB (onboarding), RESIGNATION
+     * (offboarding), EVALUATION_CIVP (CIVP → CDI), CONTRACT_SIGNED (start of a contract).
+     * An upload of an inactive type is refused, so deactivating one would block that step.
+     * Same list as SYSTEM_TYPES in document-types-admin.component.ts.
+     */
+    static final java.util.Set<String> SYSTEM_CODES =
+            java.util.Set.of("RIB", "RESIGNATION", "EVALUATION_CIVP", "CONTRACT_SIGNED");
+
+    /**
      * Every row for a country, active or not, for the admin table.
      *
      * <p>Distinct from {@link #forPays}: that one hides deactivated types and falls back to the
@@ -233,6 +243,8 @@ public class DocumentTypeService {
         if (code.isBlank())                       return List.of("DOC_TYPE.CODE.BLANK");
         if (!code.matches("[A-Z0-9_]{1,100}"))    return List.of("DOC_TYPE.CODE.INVALID");
         if (labelFr == null || labelFr.isBlank()) return List.of("DOC_TYPE.LABEL.BLANK");
+        // An already inactive row stays editable (labels); it is reactivated from the same screen.
+        if (!active && SYSTEM_CODES.contains(code) && isActive(paysId, code)) return List.of("DOC_TYPE.SYSTEM");
 
         int order = sortOrder == null ? 100 : sortOrder;
         int updated = jdbc.update(
@@ -263,11 +275,23 @@ public class DocumentTypeService {
      * its SharePoint path stays resolvable.
      */
     public void deactivate(Long id, Long actorId) {
+        List<String> code = jdbc.queryForList(
+                "SELECT code FROM [dbo].[document_types] WHERE id = ?", String.class, id);
+        if (!code.isEmpty() && SYSTEM_CODES.contains(code.get(0))) {
+            throw new BusinessRuleException("DOC_TYPE.SYSTEM",
+                    "Ce type est utilisé par l'application : il ne peut pas être désactivé.");
+        }
         jdbc.update("UPDATE [dbo].[document_types] SET is_active = 0, " +
                     "updated_at = SYSDATETIMEOFFSET(), updated_by = ? WHERE id = ?",
                 actorId, id);
         evictAll();
         log.info("Type de document {} desactive par l utilisateur {}", id, actorId);
+    }
+
+    private boolean isActive(Long paysId, String code) {
+        return !jdbc.queryForList(
+                "SELECT code FROM [dbo].[document_types] WHERE pays_id = ? AND code = ? AND is_active = 1",
+                String.class, paysId, code).isEmpty();
     }
 
     private List<DocumentType> load(Long paysId) {

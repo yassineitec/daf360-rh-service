@@ -39,7 +39,8 @@ public class EmployeeLifecycleTransition {
     @Column(name = "action_code", nullable = false, length = 50)
     private String actionCode;
 
-    @Column(name = "triggered_by_user_id", nullable = false)
+    /** Null when the system did it — a contract started automatically on its start date (V169). */
+    @Column(name = "triggered_by_user_id")
     private Long triggeredByUserId;
 
     @Column(name = "triggered_at", nullable = false, columnDefinition = "datetimeoffset(6)")

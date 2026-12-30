@@ -30,7 +30,7 @@ import static com.daf360.rh.lifecycle.ContractDecisionAction.Moment;
  *       whose {@code decision_action} column holds the action;</li>
  *   <li>which choices a contract OFFERS, and its limits — its contract type's own rules
  *       (Listes configurables › Type de contrat), else its nature's contract_type_config row
- *       (Administration › Échéances de contrat): see {@link ContractRules};</li>
+ *       (Listes configurables › Type de contrat › Échéances & règles): see {@link ContractRules};</li>
  *   <li>what a choice DOES — {@link ContractDecisionAction}, carried out by the existing
  *       lifecycle operations (validate trial, renew CDD, transition…) so their rules and
  *       permissions still apply.</li>
@@ -140,7 +140,10 @@ public class ContractDecisionService {
         if (!Boolean.TRUE.equals(c.getIsActive()) || Boolean.TRUE.equals(c.getDossierLocked())) return null;
         String status = c.getCurrentStatusCode();
         if ("PERIODE_ESSAI".equals(status)) return Moment.TRIAL_END;
-        if ("RECRUTEMENT".equals(status)) return null;
+        // Only a running contract has an end to decide on: not one still waiting to start
+        // (Recrutement, Convention signée, Sourcing, Contrat de prestation, Accord de
+        // détachement) — those move through the process steps first.
+        if (!LifecycleStateMachine.RUNNING_STATUSES.contains(status)) return null;
         if (c.getDateFinPrevue() != null || !"CDI".equals(nature(c))) return Moment.CONTRACT_END;
         return null;
     }
@@ -154,7 +157,7 @@ public class ContractDecisionService {
             case RENEW_TRIAL -> {
                 if (!rules.trialRenewable()) {
                     yield "La période d'essai de ce type de contrat n'est pas renouvelable ("
-                        + (rules.inherited() ? "Administration › Échéances de contrat" : "Listes configurables › Type de contrat") + ").";
+                        + "Listes configurables › Type de contrat).";
                 }
                 long done = lifecycleService.trialRenewalCount(c.getId());
                 int max = rules.trialMaxRenewals();
@@ -165,13 +168,18 @@ public class ContractDecisionService {
             }
             case RENEW_CDD -> {
                 if (!"CDD".equals(nature)) yield "Réservé aux CDD.";
-                if (c.getCddRenouvellementCount() != null && c.getCddRenouvellementCount() >= 1) yield "Ce CDD a déjà été renouvelé une fois.";
+                int done = c.getCddRenouvellementCount() != null ? c.getCddRenouvellementCount() : 0;
+                int max  = lifecycleService.cddMaxRenewals(c);
+                if (done >= max) yield "Ce CDD a déjà été renouvelé " + done + " fois (maximum : " + max
+                    + " — Listes configurables › Type de contrat).";
                 if (c.getDateFinPrevue() != null && today.isAfter(c.getDateFinPrevue())) yield "Le renouvellement doit être décidé avant le terme du CDD.";
                 yield null;
             }
             case EXTEND -> {
                 if ("CDD".equals(nature)) yield "Un CDD se renouvelle, il ne se prolonge pas.";
                 if (c.getDateFinPrevue() == null) yield "Ce contrat n'a pas de date de fin prévue.";
+                if ("DETACHEMENT".equals(nature) && today.isAfter(c.getDateFinPrevue()))
+                    yield "L'accord de détachement doit être renouvelé avant son terme.";
                 yield null;
             }
             case END_CONTRACT -> stateMachine.isTransitionAllowed(nature, c.getCurrentStatusCode(), endStatus(nature))
@@ -183,9 +191,11 @@ public class ContractDecisionService {
     /** The status a contract of this nature ends in. */
     static String endStatus(String nature) {
         return switch (nature) {
-            case "STAGE"     -> "FIN_STAGE";
-            case "FREELANCE" -> "FIN_MISSION";
-            default          -> "FIN_CONTRAT";
+            case "STAGE"       -> "FIN_STAGE";
+            case "FREELANCE"   -> "FIN_MISSION";
+            // « Terme de l'accord — mission accomplie — réintégration poste d'origine ».
+            case "DETACHEMENT" -> "RETOUR_ENTITE_A";
+            default            -> "FIN_CONTRAT";
         };
     }
 

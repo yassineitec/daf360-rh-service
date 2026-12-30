@@ -21,6 +21,9 @@ public interface EmployeeProfileRepository
 
     Optional<EmployeeProfile> findByUserId(Long userId);
 
+    /** Profiles of several users; the deleted ones are left out by the entity's restriction. */
+    java.util.List<EmployeeProfile> findByUserIdIn(java.util.Collection<Long> userIds);
+
     Optional<EmployeeProfile> findByCandidateId(Long candidateId);
 
     /** Scoped by pays: the external payroll software's own matricule is only unique within

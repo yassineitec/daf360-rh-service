@@ -94,6 +94,8 @@ public class OnboardingService {
     private final OnboardingSideEffects                            sideEffects;
     /** V166: the candidate's CV becomes a document of the new profile. */
     private final CandidateCvHandover                              cvHandover;
+    /** The agreed net salary becomes the first salary in payroll. */
+    private final HiringSalaryTransfer                             hiringSalary;
 
     // ─── Valid statuses for the onboarding pending list ──────────────────────
     // Onboarding starts as soon as the offer is agreed, in parallel with IT (HiringHandoffService
@@ -582,6 +584,13 @@ public class OnboardingService {
         if (dto.getNationalityId() != null) natRepo.findById(dto.getNationalityId()).ifPresent(profile::setNationality);
         if (dto.getBankId()        != null) bankRepo.findById(dto.getBankId()).ifPresent(profile::setBank);
 
+        // STEP 1a — The contract created after the commit (STEP 2b) must be acceptable: refused here,
+        // nothing is saved and RH reads why; refused there, it was only logged and the employee
+        // ended up without a contract.
+        if (profile.getCurrentContractId() == null) {
+            sideEffects.checkContract(contractRequest(profile, candidate, dto), profile);
+        }
+
         EmployeeProfile saved = profileRepo.save(profile);
 
         // STEP 1b — Regime. Used to become a personal assignment for EVERY new hire, which
@@ -675,18 +684,31 @@ public class OnboardingService {
          * AND keeps their failures off this transaction.
          */
         final EmployeeProfile onboarded = saved;
+        // Built before the hook: the contract step fills in the contract it created.
+        final CompletionResult result = CompletionResult.builder()
+                .employeeProfileId(saved.getId())
+                .candidateId(candidateId)
+                .userId(prov.getUserId())
+                .workflowInstanceId(workflowId)
+                .ms365Email(prov.getMs365Email())
+                .message("Dossier complété avec succès. Email de bienvenue envoyé à " + prov.getMs365Email())
+                .build();
         // Each step guarded on its own: the onboarding is committed by now, so nothing here may
         // reach the HTTP call (a 500 there left the candidate HIRED and every retry got a 422),
         // and one failing step must not skip the next ones.
         afterCommit(() -> {
             runSideEffect("contract", candidateId,
-                    () -> createLifecycleContract(onboarded, candidate, dto, hrOfficerId));
+                    () -> createLifecycleContract(onboarded, candidate, dto, hrOfficerId, result));
             runSideEffect("signed contract PDF", candidateId,
-                    () -> linkContractDocument(onboarded, dto, hrOfficerId));
+                    () -> linkContractDocument(onboarded, dto, hrOfficerId, result));
             runSideEffect("CV", candidateId,
                     () -> cvHandover.linkToProfile(onboarded.getId(), candidateId, hrOfficerId));   // V166
             runSideEffect("IT assets", candidateId,
                     () -> sideEffects.seedItAssets(prov.getId(), candidateId, hrOfficerId));
+            // Last: the only step that calls another service.
+            runSideEffect("payroll salary", candidateId,
+                    () -> result.setPayrollSalaryStatus(hiringSalary.transfer(
+                            onboarded, candidateId, onboarded.getSalaireNetRh(), hrOfficerId)));
         });
 
         // STEP 8 — Audit log (hrOfficerId is null when the request carries no valid JWT)
@@ -698,14 +720,7 @@ public class OnboardingService {
                 null,
                 "candidateId=" + candidateId);
 
-        return CompletionResult.builder()
-                .employeeProfileId(saved.getId())
-                .candidateId(candidateId)
-                .userId(prov.getUserId())
-                .workflowInstanceId(workflowId)
-                .ms365Email(prov.getMs365Email())
-                .message("Dossier complété avec succès. Email de bienvenue envoyé à " + prov.getMs365Email())
-                .build();
+        return result;
     }
 
     // =========================================================================
@@ -923,10 +938,16 @@ public class OnboardingService {
                             : hasProfile ? contractTypeRefs.codeOf(existingProfile.getContractTypeId(), existingProfile.getPaysId())
                             : onboardingContractTypeFromCandidate(c.getEmploymentTypeId()))
                 .expectedStartDate(c.getExpectedStartDate())
-                .hireDate(hasProfile ? existingProfile.getHireDate() : null)
-                .contractEndDate(hasProfile ? existingProfile.getContractEndDate() : null)
-                .probationEndDate(hasProfile ? existingProfile.getProbationEndDate() : null)
-                .isOnProbation(hasProfile ? existingProfile.getIsOnProbation() : false)
+                // The draft's dates first: they were saved but never read back, so a reopened file
+                // lost its contract end date and the contract was then refused.
+                .hireDate(hasDraft && draft.getHireDate() != null ? draft.getHireDate()
+                        : hasProfile ? existingProfile.getHireDate() : null)
+                .contractEndDate(hasDraft && draft.getContractEndDate() != null ? draft.getContractEndDate()
+                        : hasProfile ? existingProfile.getContractEndDate() : null)
+                .probationEndDate(hasDraft && draft.getProbationEndDate() != null ? draft.getProbationEndDate()
+                        : hasProfile ? existingProfile.getProbationEndDate() : null)
+                .isOnProbation(hasDraft && draft.getIsOnProbation() != null ? draft.getIsOnProbation()
+                        : hasProfile ? existingProfile.getIsOnProbation() : false)
                 // Dimension FK IDs — profile first, then candidate fallback
                 .gradeId(hasProfile && existingProfile.getGrade() != null
                         ? existingProfile.getGrade().getId()
@@ -955,6 +976,8 @@ public class OnboardingService {
                                  : resolveOfferSalary(c))
                 .contractDocumentUrl(hasDraft ? draft.getContractDocumentUrl() : null)
                 .contractDocumentName(hasDraft ? draft.getContractDocumentName() : null)
+                .civpAnetiReference(hasDraft ? draft.getCivpAnetiReference() : null)
+                .civpConventionDate(hasDraft ? draft.getCivpConventionDate() : null)
                 // Section 3 — Regime
                 .availableRegimes(regimes.stream().map(this::toRegimeSummary).collect(Collectors.toList()))
                 .selectedRegimeId(hasDraft ? draft.getRegimeTemplateId()
@@ -1071,23 +1094,41 @@ public class OnboardingService {
     /**
      * Creates the employee_contracts row this completion implies, carrying the agreed préavis.
      *
-     * NON-FATAL by design. `createContractFromBridge` throws when the pays × contract type has
-     * no ContractTypeConfig row, and refusing to finish an otherwise-complete onboarding over
-     * a missing configuration row would strand the employee mid-hire — with the candidate
-     * already HIRED and the workflow already created. It warns loudly instead; the contract can
-     * be created from the profile afterwards, which is the same screen that would fix the
-     * configuration.
+     * A CDI / CDD / CIVP is created in Recrutement; linkContractDocument, the next step, attaches
+     * its signed contract, which starts it when its start date has come. A later one waits for
+     * ContractStartJob, one without a signed contract waits for RH (V171).
+     *
+     * NON-FATAL at this point: the onboarding is committed. The refusals RH can fix (missing end
+     * date, CIVP limits, missing rules…) were raised by sideEffects.checkContract before the save;
+     * anything left is reported by a null contractId in the result, which the success page shows.
      *
      * Skipped when the profile already has a contract: a candidate can arrive here after the
      * candidates-page hire flow, and two contracts for one hire is worse than none.
      */
     private void createLifecycleContract(EmployeeProfile profile, Candidate candidate,
-                                         CompleteProfileRequest dto, Long hrOfficerId) {
+                                         CompleteProfileRequest dto, Long hrOfficerId,
+                                         CompletionResult result) {
         if (profile.getCurrentContractId() != null) {
+            result.setContractId(profile.getCurrentContractId());
             log.info("Profile {} already has contract {} — onboarding will not create a second one.",
                     profile.getId(), profile.getCurrentContractId());
             return;
         }
+        // The call and its catch are in OnboardingSideEffects: createContractFromBridge is
+        // @Transactional, so a failure inside the onboarding's own transaction marked it
+        // rollback-only and a catch here could not undo that.
+        var created = sideEffects.createContract(contractRequest(profile, candidate, dto), profile, hrOfficerId);
+        if (created != null) {
+            result.setContractId(created.getId());
+            result.setContractStatusCode(created.getCurrentStatusCode());
+            result.setContractStartDate(created.getDateDebut());
+            result.setContractAwaitingSignature(created.isAwaitingSignature());
+        }
+    }
+
+    /** The contract the wizard describes — the same request for the check and for the creation. */
+    private CreateContractRequest contractRequest(EmployeeProfile profile, Candidate candidate,
+                                                  CompleteProfileRequest dto) {
         // The list id (or CDI): the contract stores it and applies its nature's rules.
         String contractTypeCode = resolveOnboardingContractType(profile, candidate);
 
@@ -1109,10 +1150,17 @@ public class OnboardingService {
         // from the offer, then the grade default, and records which one it used.
         req.setNoticePeriodDays(dto.getNoticePeriodDays());
 
-        // The call and its catch moved to OnboardingSideEffects: createContractFromBridge is
-        // @Transactional, so a failure inside the onboarding's own transaction marked it
-        // rollback-only and the catch here could not undo that.
-        sideEffects.createContract(req, profile, hrOfficerId);
+        String nature = contractTypeRefs.natureOf(contractTypeCode, candidate.getPaysId());
+        if ("CIVP".equals(nature)) {
+            req.setCivpAnetiReference(dto.getCivpAnetiReference());
+            req.setCivpConventionDate(dto.getCivpConventionDate());
+        }
+        // A stage starts from its signed convention: the PDF attached on the Contrat step is it.
+        if ("STAGE".equals(nature)) {
+            req.setStageConventionSignee(
+                    dto.getContractDocumentUrl() != null && !dto.getContractDocumentUrl().isBlank());
+        }
+        return req;
     }
 
     /** Turns the contract PDF staged against the candidate into a document on the profile. */
@@ -1140,10 +1188,17 @@ public class OnboardingService {
     }
 
     private void linkContractDocument(EmployeeProfile profile, CompleteProfileRequest dto,
-                                      Long hrOfficerId) {
+                                      Long hrOfficerId, CompletionResult result) {
         if (dto.getContractDocumentUrl() == null || dto.getContractDocumentUrl().isBlank()) return;
-        sideEffects.linkContractDocument(profile.getId(), dto.getContractDocumentUrl(),
+        Long documentId = sideEffects.linkContractDocument(profile.getId(), dto.getContractDocumentUrl(),
                 dto.getContractDocumentName(), hrOfficerId);
+        if (documentId == null || result.getContractId() == null) return;
+        var signed = sideEffects.signContract(result.getContractId(), documentId, hrOfficerId);
+        if (signed != null) {
+            result.setContractStatusCode(signed.getCurrentStatusCode());
+            result.setContractStartDate(signed.getDateDebut());
+            result.setContractAwaitingSignature(signed.isAwaitingSignature());
+        }
     }
 
     // ─── Section 2c — Contrat: the recruitment recap ─────────────────────────

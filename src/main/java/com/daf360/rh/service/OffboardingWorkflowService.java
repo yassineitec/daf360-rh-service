@@ -51,12 +51,16 @@ public class OffboardingWorkflowService {
      *
      * Ordered by start date so a renewed CDD resolves to the current row rather than the
      * original one; TOP 1 because we only need the type code.
+     *
+     * Since 2026-11-30 a CDD/CIVP converted to CDI is CLOSED (CONVERSION_CDI is terminal): the
+     * contract in force is the new CDI — RECRUTEMENT included, for a CDI whose start date has
+     * not come yet. A running stage or mission counts too.
      */
     private static final String ACTIVE_CONTRACT_SQL =
         "SELECT TOP 1 id FROM [dbo].[employee_contracts] " +
-        "WHERE employee_profile_id = ? " +
-        "  AND current_status_code IN ('PERIODE_ESSAI','ACTIF','SUSPENDU'," +
-        "                              'RENOUVELLEMENT_CDD','CONVERSION_CDI') " +
+        "WHERE employee_profile_id = ? AND is_active = 1 " +
+        "  AND current_status_code IN ('RECRUTEMENT','PERIODE_ESSAI','ACTIF','SUSPENDU'," +
+        "                              'RENOUVELLEMENT_CDD','STAGE_ACTIF','MISSION_ACTIVE') " +
         "ORDER BY date_debut DESC, id DESC";
 
     /**
