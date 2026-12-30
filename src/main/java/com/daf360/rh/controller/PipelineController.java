@@ -96,8 +96,9 @@ public class PipelineController {
      */
     @GetMapping("/archived")
     @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
-    public ResponseEntity<List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto>> getArchived() {
-        return ResponseEntity.ok(pipelineService.getArchived());
+    public ResponseEntity<List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto>> getArchived(
+            @org.springframework.web.bind.annotation.RequestParam(required = false) List<Long> paysId) {   // drapeaux de la navbar
+        return ResponseEntity.ok(pipelineService.getArchived(paysId));
     }
 
     private static Long actorId(org.springframework.security.core.Authentication auth) {

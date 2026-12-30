@@ -99,7 +99,8 @@ class EmployeeRequestServiceTest {
         var fields = new RequestFieldService(profileRepo, bankRepo, auditService,
                 new ProfileAccess(profileRepo, tenantService));
         service = new EmployeeRequestService(requestRepo, approvalRepo, typeRepo, profileRepo, pdfService,
-                notificationService, routingService, auditService, jdbc, tenantService, pendingPhotos,
+                notificationService, routingService, auditService, jdbc, new com.daf360.rh.service.EmployeeNameSearch(jdbc),
+                tenantService, pendingPhotos,
                 profileService, fields);
         profile = new EmployeeProfile();
         profile.setId(PROFILE_ID);

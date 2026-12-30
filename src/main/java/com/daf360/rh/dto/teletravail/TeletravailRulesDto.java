@@ -24,7 +24,7 @@ public class TeletravailRulesDto {
     private String frenchLabel;
     private String englishLabel;
     private String isoCode;
-    private long employees;
+    private Long employees;   // Long : Jackson 3 refuse null dans un primitif (PUT sans ce champ → 400)
 
     /** BOTH | FULL_DAY | HALF_DAY. */
     private String allowedDurations;

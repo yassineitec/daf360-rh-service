@@ -4,6 +4,7 @@ import com.daf360.rh.dto.AuditEntryDto;
 import com.daf360.rh.repository.AuditSearchRepository;
 import com.daf360.rh.security.PaysScopeContext;
 import com.daf360.rh.security.TenantService;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -48,14 +49,18 @@ public class AuditController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(required = false) String source,
-            @RequestParam(required = false) List<String> actions,
-            @RequestParam(required = false) List<String> entityTypes,
-            @RequestParam(required = false) String actor,
-            @RequestParam(required = false) Long paysId) {
+            @RequestParam(required = false) Long paysId,
+            // actions / entityTypes / actor : multi-sélection, paramètres répétés lus sur `request`
+            // (voir MultiValueParams.multi ; une seule valeur pour les anciens appelants).
+            HttpServletRequest request) {
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), MAX_PAGE_SIZE);
         return auditSearchRepository.search(
-                new AuditSearchRepository.Criteria(q, from, to, source, actions, entityTypes, actor, paysScope(paysId)),
+                new AuditSearchRepository.Criteria(q, from, to, source,
+                        MultiValueParams.multi(request, "actions"),
+                        MultiValueParams.multi(request, "entityTypes"),
+                        MultiValueParams.multi(request, "actor"),
+                        paysScope(paysId)),
                 safePage, safeSize);
     }
 

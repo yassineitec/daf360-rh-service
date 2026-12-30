@@ -7,6 +7,7 @@ import com.daf360.rh.dto.interview.InterviewReportPdfSource;
 import com.daf360.rh.service.*;
 import com.daf360.rh.service.pdf.PdfDocumentService;
 import com.daf360.rh.service.pdf.PdfGenerationException;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ContentDisposition;
@@ -21,6 +22,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -65,13 +67,14 @@ public class InternshipController {
 
     // ── Liste et dossier ──
     @GetMapping("/interns") @PreAuthorize(READ)
-    public List<InternListRowDto> list(@RequestParam(required = false) String q, @RequestParam(required = false) Long typeId,
-            @RequestParam(required = false) Long departmentId, @RequestParam(required = false) Long supervisorId,
+    public List<InternListRowDto> list(@RequestParam(required = false) String q,
+            HttpServletRequest request,   // typeId, departmentId, supervisorId : un ou plusieurs (paramètres répétés, voir ids)
             @RequestParam(required = false) List<InternshipStatus> status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
             @RequestParam(defaultValue = "false") boolean archived, @RequestParam(required = false) List<Long> paysId) {
-        return queries.list(new InternFilter(q, typeId, departmentId, supervisorId, status, from, to, archived, paysId));
+        return queries.list(new InternFilter(q, ids(request, "typeId"), ids(request, "departmentId"), ids(request, "supervisorId"),
+                status, from, to, archived, paysId));
     }
 
     @GetMapping("/interns/{id}") @PreAuthorize(READ)
@@ -136,10 +139,12 @@ public class InternshipController {
 
     // ── Documents ──
     @GetMapping("/documents") @PreAuthorize(READ)
-    public List<InternDocumentDto> documents(@RequestParam(required = false) Long typeId, @RequestParam(required = false) Long internId,
-            @RequestParam(required = false) Long internshipId, @RequestParam(required = false) String q,
+    public List<InternDocumentDto> documents(
+            HttpServletRequest request,   // typeId, internId, internshipId : un ou plusieurs (paramètres répétés, voir ids)
+            @RequestParam(required = false) String q,
             @RequestParam(required = false) List<Long> paysId) {
-        return queries.documents(new DocumentFilter(typeId, internId, internshipId, q, paysId));
+        return queries.documents(new DocumentFilter(ids(request, "typeId"), ids(request, "internId"), ids(request, "internshipId"),
+                q, paysId));
     }
 
     @PostMapping(value = "/interns/{id}/documents", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -168,20 +173,22 @@ public class InternshipController {
     @GetMapping("/planning") @PreAuthorize(READ)
     public List<PlanningItemDto> planning(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) Long typeId, @RequestParam(required = false) Long departmentId,
-            @RequestParam(required = false) Long supervisorId, @RequestParam(required = false) List<InternshipStatus> status,
+            HttpServletRequest request,   // typeId, departmentId, supervisorId : un ou plusieurs (paramètres répétés, voir ids)
+            @RequestParam(required = false) List<InternshipStatus> status,
             @RequestParam(defaultValue = "false") boolean archived, @RequestParam(required = false) List<Long> paysId) {
-        return queries.planning(new PlanningFilter(from, to, typeId, departmentId, supervisorId, status, archived, paysId));
+        return queries.planning(new PlanningFilter(from, to, ids(request, "typeId"), ids(request, "departmentId"),
+                ids(request, "supervisorId"), status, archived, paysId));
     }
 
     /** Calendrier du planning : réunions de suivi des stages filtrés, sur [from, to] (62 jours au plus). */
     @GetMapping("/planning/meetings") @PreAuthorize(READ)
     public List<PlanningMeetingDto> planningMeetings(@RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            @RequestParam(required = false) Long typeId, @RequestParam(required = false) Long departmentId,
-            @RequestParam(required = false) Long supervisorId, @RequestParam(required = false) List<InternshipStatus> status,
+            HttpServletRequest request,   // typeId, departmentId, supervisorId : un ou plusieurs (paramètres répétés, voir ids)
+            @RequestParam(required = false) List<InternshipStatus> status,
             @RequestParam(defaultValue = "false") boolean archived, @RequestParam(required = false) List<Long> paysId) {
-        return queries.planningMeetings(new PlanningFilter(from, to, typeId, departmentId, supervisorId, status, archived, paysId));
+        return queries.planningMeetings(new PlanningFilter(from, to, ids(request, "typeId"), ids(request, "departmentId"),
+                ids(request, "supervisorId"), status, archived, paysId));
     }
 
     @GetMapping("/dashboard") @PreAuthorize(READ)
@@ -350,6 +357,26 @@ public class InternshipController {
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to, Authentication auth) {
         return meetings.calendar(actorId(auth), from, to);
+    }
+
+    /**
+     * Identifiants d'un filtre à choix multiple : paramètre répété ({@code typeId=3&typeId=7}), une seule
+     * valeur pour les anciens appelants. Lu à la main : un {@code List<Long>} de Spring découperait aussi
+     * sur les virgules. Une valeur non numérique répond 400, comme l'ancien {@code @RequestParam Long}.
+     */
+    private static List<Long> ids(HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        if (values == null) return List.of();
+        List<Long> out = new ArrayList<>();
+        for (String v : values) {
+            if (v == null || v.isBlank()) continue;
+            try {
+                out.add(Long.valueOf(v.trim()));
+            } catch (NumberFormatException e) {
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, name + " invalide : " + v);
+            }
+        }
+        return out;
     }
 
     /** JWT subject, WITHOUT a fallback (same as MissionController): the id decides who acts and who supervises. */

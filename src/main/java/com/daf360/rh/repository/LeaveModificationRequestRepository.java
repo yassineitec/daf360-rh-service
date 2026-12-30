@@ -52,6 +52,37 @@ public interface LeaveModificationRequestRepository
                                              Pageable pageable);
 
     /** Queue badge counts, so the screens do not page through a list to size it. */
+    /**
+     * Les deux files (responsable / RH) avec la recherche et les filtres de leur barre d'outils.
+     * File responsable : {@code responsableId} renseigné, {@code scopeAll = 1}. File RH :
+     * {@code responsableId} null, périmètre pays du rôle.
+     *
+     * {@code search} : nom du collaborateur (résolu en ids par le service, {@code Users} n'est pas
+     * une entité ici) ou motif. {@code from}/{@code to} : date de la demande, {@code to} exclu.
+     */
+    @Query("""
+           SELECT r FROM LeaveModificationRequest r
+           WHERE  r.etat = :etat
+             AND  (:responsableId IS NULL OR r.responsableId = :responsableId)
+             AND  (:scopeAll = 1 OR r.paysId IN :scopeIds)
+             AND  (:type IS NULL OR r.type = :type)
+             AND  (:from IS NULL OR r.createdAt >= :from)
+             AND  (:to   IS NULL OR r.createdAt <  :to)
+             AND  (:search IS NULL
+                   OR r.collaborateurId IN :searchIds
+                   OR LOWER(r.motif) LIKE LOWER(CONCAT('%', :search, '%')))
+           """)
+    Page<LeaveModificationRequest> findQueue(@Param("etat") ModificationState etat,
+                                             @Param("responsableId") Long responsableId,
+                                             @Param("scopeAll") int scopeAll,
+                                             @Param("scopeIds") List<Long> scopeIds,
+                                             @Param("type") com.daf360.rh.domain.enums.ModificationType type,
+                                             @Param("from") java.time.OffsetDateTime from,
+                                             @Param("to") java.time.OffsetDateTime to,
+                                             @Param("search") String search,
+                                             @Param("searchIds") List<Long> searchIds,
+                                             Pageable pageable);
+
     long countByResponsableIdAndEtat(Long responsableId, ModificationState etat);
 
     @Query("""

@@ -81,43 +81,79 @@ public interface AutorisationRepository extends JpaRepository<Autorisation, Long
                         @Param("excludeId") Long excludeId);
 
     // ═══ The queues ══════════════════════════════════════════════════════════
+    // État en multi-sélection (2026-12-29) : `etatsAll = 1` quand rien n'est coché, `etats`
+    // reçoit alors une valeur bouche-trou pour que `IN` reste valide.
 
     /** The employee's own. */
     Page<Autorisation> findByCollaborateurId(Long collaborateurId, Pageable pageable);
+
+    /** « Mes demandes » avec le filtre État et la recherche (motif) du panneau. */
+    @Query("""
+           SELECT a FROM Autorisation a
+           WHERE  a.collaborateurId = :userId
+             AND  (:etatsAll = 1 OR a.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR a.collaborateurId IN :searchIds
+                   OR LOWER(a.reason) LIKE LOWER(CONCAT('%', :search, '%')))
+           """)
+    Page<Autorisation> findMine(@Param("userId") Long userId,
+                        @Param("etatsAll") int etatsAll,
+                        @Param("etats") List<DemandeEtat> etats,
+                        @Param("search") String search,
+                        @Param("searchIds") List<Long> searchIds,
+                        Pageable pageable);
 
     /** The approver's queue — either slot matches, since either may decide. */
     @Query("""
            SELECT a FROM Autorisation a
            WHERE  (a.responsableId = :managerId OR a.responsableAdjointId = :managerId)
-             AND  (:etat IS NULL OR a.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR a.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR a.collaborateurId IN :searchIds
+                   OR LOWER(a.reason) LIKE LOWER(CONCAT('%', :search, '%')))
            """)
     Page<Autorisation> findForManager(@Param("managerId") Long managerId,
-                                      @Param("etat") DemandeEtat etat,
+                                      @Param("etatsAll") int etatsAll,
+                                      @Param("etats") List<DemandeEtat> etats,
+                                      @Param("search") String search,
+                                      @Param("searchIds") List<Long> searchIds,
                                       Pageable pageable);
 
     /** Country-wide, bounded by the caller's role pays scope (V74). */
     @Query("""
            SELECT a FROM Autorisation a
            WHERE  (:scopeAll = 1 OR a.paysId IN :scopeIds)
-             AND  (:etat IS NULL OR a.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR a.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR a.collaborateurId IN :searchIds
+                   OR LOWER(a.reason) LIKE LOWER(CONCAT('%', :search, '%')))
              AND  (:from IS NULL OR a.dateAutorisation >= :from)
              AND  (:to   IS NULL OR a.dateAutorisation <= :to)
            """)
     Page<Autorisation> findGlobal(@Param("scopeAll") int scopeAll,
                                   @Param("scopeIds") List<Long> scopeIds,
-                                  @Param("etat") DemandeEtat etat,
+                                  @Param("etatsAll") int etatsAll,
+                                  @Param("etats") List<DemandeEtat> etats,
                                   @Param("from") LocalDate from,
                                   @Param("to") LocalDate to,
+                                  @Param("search") String search,
+                                  @Param("searchIds") List<Long> searchIds,
                                   Pageable pageable);
 
     /** Everyone reporting into the caller — the ids are resolved by LeaveApproverService. */
     @Query("""
            SELECT a FROM Autorisation a
            WHERE  a.collaborateurId IN :employeeIds
-             AND  (:etat IS NULL OR a.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR a.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR a.collaborateurId IN :searchIds
+                   OR LOWER(a.reason) LIKE LOWER(CONCAT('%', :search, '%')))
            """)
     Page<Autorisation> findForEmployees(@Param("employeeIds") List<Long> employeeIds,
-                                        @Param("etat") DemandeEtat etat,
+                                        @Param("etatsAll") int etatsAll,
+                                        @Param("etats") List<DemandeEtat> etats,
+                                        @Param("search") String search,
+                                        @Param("searchIds") List<Long> searchIds,
                                         Pageable pageable);
 
     /** Badge counts, so a screen does not page through a list to size it. */

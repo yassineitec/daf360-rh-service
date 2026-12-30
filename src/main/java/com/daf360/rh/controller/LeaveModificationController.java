@@ -116,8 +116,14 @@ public class LeaveModificationController {
                                             @RequestParam(required = false) String sort,
                                             @RequestParam(required = false) String dir,
                                             @RequestParam(defaultValue = "fr") String lang,
+                                            // Barre d'outils (2026-12-28) : recherche + filtres.
+                                            @RequestParam(required = false) String search,
+                                            jakarta.servlet.http.HttpServletRequest request,   // type : un ou plusieurs (paramètres répétés), voir typeOf()
+                                            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+                                            @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
                                             Authentication auth) {
         return envelope(service.managerQueue(actorId(auth),
+                new LeaveModificationService.QueueFilter(search, typeOf(request), from, to),
                 PageRequest.of(page, size, sortOf(sort, dir)), lang));
     }
 
@@ -130,8 +136,14 @@ public class LeaveModificationController {
                                        @RequestParam(required = false) String dir,
                                        @RequestParam(defaultValue = "fr") String lang,
                                        // Drapeaux de la navbar : paysId=179,64 (absent = tout le périmètre).
-                                       @RequestParam(required = false) java.util.List<Long> paysId) {
-        return envelope(service.hrQueue(paysId, PageRequest.of(page, size, sortOf(sort, dir)), lang));
+                                       @RequestParam(required = false) java.util.List<Long> paysId,
+                                       // Barre d'outils (2026-12-28) : recherche + filtres.
+                                       @RequestParam(required = false) String search,
+                                       jakarta.servlet.http.HttpServletRequest request,   // type : un ou plusieurs (paramètres répétés), voir typeOf()
+                                       @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
+                                       @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
+        return envelope(service.hrQueue(paysId, new LeaveModificationService.QueueFilter(search, typeOf(request), from, to),
+                PageRequest.of(page, size, sortOf(sort, dir)), lang));
     }
 
     /**
@@ -185,5 +197,23 @@ public class LeaveModificationController {
         } catch (NumberFormatException e) {
             throw new AccessDeniedException("Identité utilisateur illisible");
         }
+    }
+
+    /**
+     * Filtre Type du panneau (multi-sélection, 2026-12-29) : {@code type} répété. Deux types
+     * seulement — un seul coché filtre dessus, aucun ou les deux = pas de filtre. Une valeur
+     * inconnue répond 400, comme l'ancien {@code @RequestParam ModificationType}.
+     */
+    private static com.daf360.rh.domain.enums.ModificationType typeOf(jakarta.servlet.http.HttpServletRequest request) {
+        java.util.Set<com.daf360.rh.domain.enums.ModificationType> types = new java.util.HashSet<>();
+        for (String v : MultiValueParams.multi(request, "type")) {
+            try {
+                types.add(com.daf360.rh.domain.enums.ModificationType.valueOf(v));
+            } catch (IllegalArgumentException e) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "type invalide : " + v);
+            }
+        }
+        return types.size() == 1 ? types.iterator().next() : null;
     }
 }

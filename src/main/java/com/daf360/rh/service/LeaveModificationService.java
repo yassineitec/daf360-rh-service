@@ -347,6 +347,60 @@ public class LeaveModificationService {
     }
 
     /**
+     * Recherche et filtres de la barre d'outils des deux files (2026-12-28).
+     * {@code search} : nom du collaborateur ou motif ; {@code type} : MODIFICATION / ANNULATION ;
+     * {@code from}/{@code to} : date de la demande, bornes incluses (jours calendaires).
+     */
+    public record QueueFilter(String search, ModificationType type, LocalDate from, LocalDate to) {
+        public static final QueueFilter NONE = new QueueFilter(null, null, null, null);
+    }
+
+    /** File responsable filtrée. */
+    @Transactional(readOnly = true)
+    public Page<LeaveModificationDto> managerQueue(Long managerId, QueueFilter f, Pageable pageable, String lang) {
+        String term = normalise(f.search());
+        return page(repository.findQueue(ModificationState.PENDING_MANAGER, managerId, 1, List.of(-1L),
+                f.type(), startOf(f.from()), startOf(f.to() == null ? null : f.to().plusDays(1)),
+                term, searchIds(term), pageable), lang);
+    }
+
+    /** File RH filtrée, dans le périmètre pays (drapeaux de la navbar croisés avec le rôle). */
+    @Transactional(readOnly = true)
+    public Page<LeaveModificationDto> hrQueue(List<Long> paysIds, QueueFilter f, Pageable pageable, String lang) {
+        int[] all = new int[1];
+        List<Long> ids = hrScope(paysIds, all);
+        String term = normalise(f.search());
+        return page(repository.findQueue(ModificationState.PENDING_HR, null, all[0], ids,
+                f.type(), startOf(f.from()), startOf(f.to() == null ? null : f.to().plusDays(1)),
+                term, searchIds(term), pageable), lang);
+    }
+
+    /** Minuit, heure du serveur — la même horloge que celle qui écrit {@code created_at}. */
+    private static java.time.OffsetDateTime startOf(LocalDate day) {
+        return day == null ? null
+                : day.atStartOfDay(java.time.ZoneId.systemDefault()).toOffsetDateTime();
+    }
+
+    private static String normalise(String search) {
+        return (search == null || search.isBlank()) ? null : search.trim();
+    }
+
+    /**
+     * Le terme → ids de collaborateurs dont le nom correspond ({@code Users} n'est pas une
+     * entité JPA ici, comme dans LeaveRequestService). Jamais vide : {@code IN ()} est invalide.
+     * Au plus 2000 ids (comme EmployeeNameSearch) : SQL Server refuse plus de 2100 paramètres.
+     */
+    private List<Long> searchIds(String term) {
+        if (term == null) return List.of(-1L);
+        List<Long> ids = new ArrayList<>();
+        jdbc.query("SELECT TOP 2000 id FROM Users WHERE LOWER(fullName) LIKE ? ORDER BY id",
+                ps -> ps.setString(1, "%" + term.toLowerCase() + "%"),
+                rs -> { ids.add(rs.getLong("id")); });
+        if (ids.isEmpty()) ids.add(-1L);
+        return ids;
+    }
+
+    /**
      * Le périmètre de la file RH : celui du rôle quand aucun drapeau n'est coché (règle
      * d'origine, `scope.all()` + {@link #scopeIds}) ; sinon les drapeaux croisés avec ce
      * périmètre par {@code TenantService.resolvePaysList}. {@code all[0]} reçoit 1/0.

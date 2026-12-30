@@ -1,11 +1,12 @@
 package com.daf360.rh.controller;
 
 import com.daf360.rh.domain.LeaveRequest;
-import com.daf360.rh.domain.enums.DemandeEtat;
 import com.daf360.rh.dto.leave.*;
+import com.daf360.rh.export.AbsenceExportBalances;
 import com.daf360.rh.export.XlsxExport;
 import com.daf360.rh.mapper.LeaveRequestMapper;
 import com.daf360.rh.service.LeaveRequestService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
@@ -27,6 +28,9 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+
+import static com.daf360.rh.controller.MultiValueParams.etats;
+import static com.daf360.rh.controller.MultiValueParams.multi;
 
 /**
  * Congés, for every desk that touches them.
@@ -53,6 +57,7 @@ public class LeaveRequestController {
 
     private final LeaveRequestService service;
     private final LeaveRequestMapper mapper;
+    private final AbsenceExportBalances exportBalances;
 
     // ═══ The request form ════════════════════════════════════════════════════
 
@@ -232,20 +237,20 @@ public class LeaveRequestController {
     // a RESPONSE_LEAVE-only role opened the page and got a 403. The rows stay the caller's own.
     @GetMapping("/queue")
     @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
-    public Map<String, Object> queue(@RequestParam(required = false) DemandeEtat etat,
-                                     @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+    public Map<String, Object> queue(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                      @RequestParam(required = false) Long collaborateurId,
-                                     @RequestParam(required = false) String type,
                                      @RequestParam(required = false) String search,
                                      @RequestParam(required = false) String sort,
                                      @RequestParam(defaultValue = "desc") String dir,
                                      @RequestParam(defaultValue = "0") int page,
                                      @RequestParam(defaultValue = "10") int size,
                                      @RequestParam(defaultValue = "fr") String lang,
-                                     Authentication auth) {
+                                     Authentication auth,
+                                     // etat et type : une ou plusieurs valeurs (paramètres répétés, voir MultiValueParams).
+                                     HttpServletRequest request) {
         Page<LeaveRequest> rows = service.managerQueue(
-                actorId(auth), etat, from, to, collaborateurId, type, search,
+                actorId(auth), etats(request), from, to, collaborateurId, multi(request, "type"), search,
                 PageRequest.of(page, size, sortOf(sort, dir, "createdAt")));
         return pageResponse(rows, lang);
     }
@@ -277,11 +282,12 @@ public class LeaveRequestController {
     public BulkApproveResultDto bulkApprove(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                             @RequestParam(required = false) Long collaborateurId,
-                                            @RequestParam(required = false) String type,
                                             @RequestParam(required = false) String search,
                                             @RequestParam(required = false) List<Long> ids,
-                                            Authentication auth) {
-        return service.bulkApprove(actorId(auth), from, to, collaborateurId, type, search,
+                                            Authentication auth,
+                                            // type : un ou plusieurs (paramètres répétés), comme la file.
+                                            HttpServletRequest request) {
+        return service.bulkApprove(actorId(auth), from, to, collaborateurId, multi(request, "type"), search,
                 ids, canSettle(auth));
     }
 
@@ -289,9 +295,7 @@ public class LeaveRequestController {
 
     @GetMapping("/team")
     @PreAuthorize("hasAuthority('GET_EMPLOYEES_LEAVES')")
-    public Map<String, Object> team(@RequestParam(required = false) DemandeEtat etat,
-                                    @RequestParam(required = false) String type,
-                                    @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+    public Map<String, Object> team(@RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                     @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                     @RequestParam(required = false) Long collaborateurId,
                                     @RequestParam(required = false) String search,
@@ -300,8 +304,10 @@ public class LeaveRequestController {
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "10") int size,
                                     @RequestParam(defaultValue = "fr") String lang,
-                                    Authentication auth) {
-        Page<LeaveRequest> rows = service.teamHistory(actorId(auth), etat, type, from, to,
+                                    Authentication auth,
+                                    // etat et type : paramètres répétés (MultiValueParams).
+                                    HttpServletRequest request) {
+        Page<LeaveRequest> rows = service.teamHistory(actorId(auth), etats(request), multi(request, "type"), from, to,
                 collaborateurId, search, PageRequest.of(page, size, sortOf(sort, dir, "dateDebut")));
         return pageResponse(rows, lang);
     }
@@ -315,8 +321,6 @@ public class LeaveRequestController {
     @GetMapping("/global")
     @PreAuthorize("hasAuthority('GET_GLOBAL_LEAVES')")
     public Map<String, Object> global(@RequestParam(required = false) List<Long> paysId,   // drapeaux de la navbar : 179,64
-                                      @RequestParam(required = false) DemandeEtat etat,
-                                      @RequestParam(required = false) String type,
                                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                       @RequestParam(required = false) Long collaborateurId,
@@ -325,8 +329,10 @@ public class LeaveRequestController {
                                       @RequestParam(defaultValue = "desc") String dir,
                                       @RequestParam(defaultValue = "0") int page,
                                       @RequestParam(defaultValue = "20") int size,
-                                      @RequestParam(defaultValue = "fr") String lang) {
-        Page<LeaveRequest> rows = service.global(paysId, etat, type, from, to, collaborateurId,
+                                      @RequestParam(defaultValue = "fr") String lang,
+                                      // etat et type : paramètres répétés (MultiValueParams).
+                                      HttpServletRequest request) {
+        Page<LeaveRequest> rows = service.global(paysId, etats(request), multi(request, "type"), from, to, collaborateurId,
                 search, PageRequest.of(page, size, sortOf(sort, dir, "dateDebut")));
         return pageResponse(rows, lang);
     }
@@ -339,28 +345,36 @@ public class LeaveRequestController {
     @GetMapping("/global/export")
     @PreAuthorize("hasAuthority('GET_GLOBAL_LEAVES')")
     public ResponseEntity<byte[]> exportGlobal(@RequestParam(required = false) List<Long> paysId,
-                                               @RequestParam(required = false) DemandeEtat etat,
-                                               @RequestParam(required = false) String type,
                                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                                @RequestParam(required = false) Long collaborateurId,
                                                @RequestParam(required = false) String search,
                                                @RequestParam(required = false) String sort,
                                                @RequestParam(defaultValue = "desc") String dir,
-                                               @RequestParam(defaultValue = "fr") String lang) {
-        List<LeaveRequestDto> rows = mapper.toDtos(service.global(paysId, etat, type, from, to, collaborateurId,
+                                               @RequestParam(defaultValue = "fr") String lang,
+                                               // Mêmes filtres que la liste : etat et type répétés.
+                                               HttpServletRequest request) {
+        List<LeaveRequestDto> rows = mapper.toDtos(service.global(paysId, etats(request), multi(request, "type"), from, to, collaborateurId,
                 search, PageRequest.of(0, XlsxExport.MAX_ROWS, sortOf(sort, dir, "dateDebut"))).getContent(), lang);
         boolean fr = !"en".equalsIgnoreCase(lang);
+        // Les trois soldes (congé, autorisation, télétravail) et leur consommation de l'année, dans
+        // les trois exports, par collaborateur (2026-12-30).
+        var figures = exportBalances.all(rows.stream().map(LeaveRequestDto::collaborateurId).toList());
         return XlsxExport.response("conges.xlsx", fr ? "Congés" : "Leave",
+                AbsenceExportBalances.withBalancesHeaders(fr,
                 fr ? List.of("Matricule", "Collaborateur", "Type", "Catégorie", "Début", "Fin", "Jours", "État",
                              "Responsable", "Décidé le", "Décidé par", "Motif de refus", "Motif d'annulation", "Saisi par")
                    : List.of("Employee ID", "Employee", "Type", "Category", "Start", "End", "Days", "State",
-                             "Manager", "Decided on", "Decided by", "Rejection reason", "Cancellation reason", "Filed by"),
-                rows.stream().map(d -> java.util.Arrays.<Object>asList(
+                             "Manager", "Decided on", "Decided by", "Rejection reason", "Cancellation reason", "Filed by")),
+                rows.stream().map(d -> {
+                    var cells = new java.util.ArrayList<Object>(java.util.Arrays.<Object>asList(
                         d.collaborateurMatricule(), d.collaborateurName(), d.typeLabel(), d.categoryLabel(), d.dateDebut(), d.dateFin(),
                         d.totalJours(), XlsxExport.stateLabel(d.etatDemande(), lang), d.responsableName(),
                         d.dateValidation(), d.decidedByName(), d.motifRefus(), d.motifAnnulation(),
-                        d.createdByName())).toList());
+                        d.createdByName()));
+                    cells.addAll(AbsenceExportBalances.cells(figures.get(d.collaborateurId()), fr));
+                    return (List<Object>) cells;
+                }).toList());
     }
 
     @GetMapping("/global/counts")
@@ -397,8 +411,6 @@ public class LeaveRequestController {
     public Map<String, Object> settled(@RequestParam(defaultValue = "true") boolean mine,
                                        // Drapeaux de la navbar : 179,64 (absent = tout le périmètre du rôle).
                                        @RequestParam(required = false) List<Long> paysId,
-                                       @RequestParam(required = false) DemandeEtat etat,
-                                       @RequestParam(required = false) String type,
                                        @RequestParam(required = false) Long collaborateurId,
                                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
@@ -408,8 +420,10 @@ public class LeaveRequestController {
                                        @RequestParam(defaultValue = "0") int page,
                                        @RequestParam(defaultValue = "20") int size,
                                        @RequestParam(defaultValue = "fr") String lang,
-                                       Authentication auth) {
-        Page<LeaveRequest> rows = service.settled(actorId(auth), mine, paysId, etat, type, collaborateurId,
+                                       Authentication auth,
+                                       // etat et type : paramètres répétés (MultiValueParams).
+                                       HttpServletRequest request) {
+        Page<LeaveRequest> rows = service.settled(actorId(auth), mine, paysId, etats(request), multi(request, "type"), collaborateurId,
                 from, to, search, PageRequest.of(page, size, sortOf(sort, dir, "createdAt")));
         return pageResponse(rows, lang);
     }
@@ -505,8 +519,19 @@ public class LeaveRequestController {
     private static final Set<String> SORTABLE = Set.of(
             "createdAt", "dateDebut", "dateFin", "totalJours", "etatDemande", "type", "dateValidation");
 
+    /**
+     * Column keys of the congés tables (conges-table-section) that name a DISPLAYED cell, mapped
+     * to the stored value they show: « Période » is the start date, « État » the state badge.
+     * Without them a header click put the arrow on the column but the server, not knowing the
+     * key, silently kept the default order.
+     */
+    private static final Map<String, String> SORT_ALIASES = Map.of(
+            "periode", "dateDebut",
+            "etatBadge", "etatDemande");
+
     private static Sort sortOf(String key, String dir, String fallback) {
-        String field = (key != null && SORTABLE.contains(key)) ? key : fallback;
+        String k = key != null ? SORT_ALIASES.getOrDefault(key, key) : null;
+        String field = (k != null && SORTABLE.contains(k)) ? k : fallback;
         Sort.Direction direction = "asc".equalsIgnoreCase(dir) ? Sort.Direction.ASC : Sort.Direction.DESC;
         return Sort.by(direction, field);
     }

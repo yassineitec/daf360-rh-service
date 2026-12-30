@@ -94,7 +94,7 @@ class InternshipQueryServiceTest {
     // ── 3 statuts et période ──
     @Test void list_statusAndPeriod() {
         LocalDate from = LocalDate.of(2026, 7, 1), to = LocalDate.of(2026, 7, 31);
-        service.list(new InternFilter(null, 3L, 4L, 20L, List.of(InternshipStatus.IN_PROGRESS, InternshipStatus.SUSPENDED),
+        service.list(new InternFilter(null, List.of(3L), List.of(4L), List.of(20L), List.of(InternshipStatus.IN_PROGRESS, InternshipStatus.SUSPENDED),
                 from, to, false, null));
         Call c = queries().get(0);
         assertThat(c.sql()).contains("s.type_value_id = ?").contains("s.department_id = ?").contains("s.supervisor_user_id = ?")
@@ -217,12 +217,30 @@ class InternshipQueryServiceTest {
 
     // ── documents ──
     @Test void documents_filters() {
-        service.documents(new DocumentFilter(40L, 5L, 50L, "cv", null));
+        service.documents(new DocumentFilter(List.of(40L), List.of(5L), List.of(50L), "cv", null));
         Call c = queries().get(0);
         assertThat(c.sql()).contains("doc.deleted = 0").contains("i.pays_id IN (179)").contains("doc.type_value_id = ?")
                 .contains("doc.intern_id = ?").contains("doc.internship_id = ?").contains("doc.file_name LIKE ? ESCAPE '\\'")
                 .contains("ORDER BY doc.uploaded_at DESC");
         assertThat(c.params()).startsWith(40L, 5L, 50L).contains("%cv%");
+    }
+
+    // ── filtres à choix multiple : IN (?, ?) au-delà d'une valeur ──
+    @Test void list_multiValueFilters() {
+        service.list(new InternFilter(null, List.of(3L, 7L), List.of(4L), List.of(20L, 21L, 20L), null, null, null, false, null));
+        Call c = queries().get(0);
+        assertThat(c.sql()).contains("s.type_value_id IN (?, ?)").contains("s.department_id = ?")
+                .contains("s.supervisor_user_id IN (?, ?)");
+        assertThat(c.params()).containsExactly(3L, 7L, 4L, 20L, 21L);
+    }
+
+    @Test void documents_multiValueFilters() {
+        service.documents(new DocumentFilter(List.of(40L, 41L), List.of(5L, 6L), List.of(), null, null));
+        Call c = queries().get(0);
+        assertThat(c.sql()).contains("doc.type_value_id IN (?, ?)").contains("doc.intern_id IN (?, ?)")
+                // La colonne reste dans le SELECT : seule la clause de filtre doit disparaître.
+                .doesNotContain("doc.internship_id = ?").doesNotContain("doc.internship_id IN");
+        assertThat(c.params()).startsWith(40L, 41L, 5L, 6L);
     }
 
     // ── 10 droits ──

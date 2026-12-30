@@ -179,31 +179,140 @@ public class RecruitmentDemandService {
         return toResponse(demand);
     }
 
+    /**
+     * La liste RH avec recherche et panneau Filtres appliqués par la base, avant la pagination
+     * (historique « Recrutement », file « Demande de recrutement »).
+     */
     @Transactional(readOnly = true)
     public Page<RecruitmentDemandSummary> listByPays(List<Long> requestedPaysIds, RecruitmentDemandStatus statut,
-                                                     Pageable pageable) {
-        // Drapeaux de la navbar croisés avec le périmètre du rôle ; rien de demandé = tout ce
-        // périmètre ; null = rôle « Tous les pays » (aucun filtre).
-        List<Long> paysIds = tenantService.resolvePaysList(requestedPaysIds);
-        Pageable sorted = withDefaultSort(pageable);
-        Page<RecruitmentDemand> page;
-        if (paysIds == null) {
-            page = (statut != null) ? demandRepo.findByStatut(statut, sorted) : demandRepo.findAll(sorted);
-        } else {
-            page = (statut != null)
-                    ? demandRepo.findByPaysIdInAndStatut(paysIds, statut, sorted)
-                    : demandRepo.findByPaysIdIn(paysIds, sorted);
-        }
-        return page.map(this::toSummary);
+                                                     RecruitmentDemandFilter filter, Pageable pageable) {
+        return demandRepo.findAll(byPays(requestedPaysIds, statut, filter), withDefaultSort(pageable))
+                .map(this::toSummary);
+    }
+
+    /** « Mes demandes » (auteur sans droit de lecture global), mêmes filtres que la liste RH. */
+    @Transactional(readOnly = true)
+    public Page<RecruitmentDemandSummary> listMine(Long userId, RecruitmentDemandStatus statut,
+                                                   RecruitmentDemandFilter filter, Pageable pageable) {
+        return demandRepo.findAll(mine(userId, statut, filter), withDefaultSort(pageable))
+                .map(this::toSummary);
+    }
+
+    /** Cartes KPI + options des filtres, sur toutes les demandes filtrées de la vue RH. */
+    @Transactional(readOnly = true)
+    public RecruitmentDemandListSummary summarizeByPays(List<Long> requestedPaysIds, RecruitmentDemandStatus statut,
+                                                        RecruitmentDemandFilter filter) {
+        return summarize(demandRepo.findAll(byPays(requestedPaysIds, statut, filter)));
     }
 
     @Transactional(readOnly = true)
-    public Page<RecruitmentDemandSummary> listMine(Long userId, RecruitmentDemandStatus statut, Pageable pageable) {
-        Pageable sorted = withDefaultSort(pageable);
-        Page<RecruitmentDemand> page = (statut != null)
-                ? demandRepo.findByCreatedByUserIdAndStatut(userId, statut, sorted)
-                : demandRepo.findByCreatedByUserId(userId, sorted);
-        return page.map(this::toSummary);
+    public RecruitmentDemandListSummary summarizeMine(Long userId, RecruitmentDemandStatus statut,
+                                                      RecruitmentDemandFilter filter) {
+        return summarize(demandRepo.findAll(mine(userId, statut, filter)));
+    }
+
+    /** Seuil de la carte « > 7 jours » de la file de validation. */
+    private static final int OLD_DAYS = 7;
+
+    private RecruitmentDemandListSummary summarize(List<RecruitmentDemand> all) {
+        OffsetDateTime oldLimit = OffsetDateTime.now().minusDays(OLD_DAYS);
+        long headcount = 0, noCandidates = 0, older = 0;
+        java.util.Map<String, Long> deptIds = new java.util.TreeMap<>();
+        java.util.Set<Long> urgencyIds = new java.util.HashSet<>();
+        for (RecruitmentDemand d : all) {
+            headcount += d.getHeadcount();
+            if (d.getCandidateCount() == 0) noCandidates++;
+            if (d.getSubmittedAt() != null && d.getSubmittedAt().isBefore(oldLimit)) older++;
+            if (d.getDepartment() != null && !d.getDepartment().isBlank()) {
+                deptIds.merge(d.getDepartment(), d.getDepartmentId() == null ? -1L : d.getDepartmentId(),
+                        (a, b) -> a >= 0 ? a : b);
+            }
+            if (d.getUrgencyLevelId() != null) urgencyIds.add(d.getUrgencyLevelId());
+        }
+        List<RecruitmentDemandListSummary.Department> departments = deptIds.entrySet().stream()
+                .map(e -> new RecruitmentDemandListSummary.Department(e.getKey(),
+                        resolveDepartmentLabelEn(e.getValue() < 0 ? null : e.getValue(), e.getKey())))
+                .toList();
+        List<String> urgencies = urgencyIds.stream()
+                .map(this::resolveListLabel).filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        return new RecruitmentDemandListSummary(all.size(), headcount, noCandidates, older, departments, urgencies);
+    }
+
+    private org.springframework.data.jpa.domain.Specification<RecruitmentDemand> byPays(
+            List<Long> requestedPaysIds, RecruitmentDemandStatus statut, RecruitmentDemandFilter filter) {
+        // Drapeaux de la navbar croisés avec le périmètre du rôle ; rien de demandé = tout ce
+        // périmètre ; null = rôle « Tous les pays » (aucun filtre).
+        List<Long> paysIds = tenantService.resolvePaysList(requestedPaysIds);
+        org.springframework.data.jpa.domain.Specification<RecruitmentDemand> pays = (r, q, cb) ->
+                paysIds == null ? cb.conjunction()
+                        : paysIds.isEmpty() ? cb.disjunction() : r.get("paysId").in(paysIds);
+        return pays.and(panel(statut, filter));
+    }
+
+    private org.springframework.data.jpa.domain.Specification<RecruitmentDemand> mine(
+            Long userId, RecruitmentDemandStatus statut, RecruitmentDemandFilter filter) {
+        org.springframework.data.jpa.domain.Specification<RecruitmentDemand> own =
+                (r, q, cb) -> cb.equal(r.get("createdByUserId"), userId);
+        return own.and(panel(statut, filter));
+    }
+
+    private org.springframework.data.jpa.domain.Specification<RecruitmentDemand> panel(
+            RecruitmentDemandStatus statut, RecruitmentDemandFilter filter) {
+        RecruitmentDemandFilter f = filter != null ? filter : new RecruitmentDemandFilter();
+        String term = f.getSearch() == null || f.getSearch().isBlank() ? null
+                : "%" + f.getSearch().trim().toLowerCase()
+                        .replace("!", "!!").replace("%", "!%").replace("_", "!_").replace("[", "![") + "%";
+        // Choix multiple : champ unique (anciens appelants) et liste fusionnés ; vide = pas de filtre.
+        List<String> departments = merged(f.getDepartment(), f.getDepartments());
+        List<String> reasons = merged(f.getReason(), f.getReasons());
+        List<String> urgencies = merged(f.getUrgency(), f.getUrgencies());
+        List<Long> urgencyIds = urgencies.isEmpty() ? null : urgencyIdsOf(urgencies);
+        return (r, q, cb) -> {
+            List<jakarta.persistence.criteria.Predicate> all = new java.util.ArrayList<>();
+            if (statut != null) all.add(cb.equal(r.get("statut"), statut));
+            if (f.getStatuts() != null && !f.getStatuts().isEmpty()) all.add(r.get("statut").in(f.getStatuts()));
+            if (f.isDecided()) all.add(cb.notEqual(r.get("statut"), RecruitmentDemandStatus.EN_ATTENTE));
+            if (term != null) {
+                all.add(cb.or(
+                        cb.like(cb.lower(r.get("jobTitle")), term, '!'),
+                        cb.like(cb.lower(cb.coalesce(r.get("jobExactTitle"), "")), term, '!'),
+                        cb.like(cb.lower(cb.coalesce(r.get("department"), "")), term, '!')));
+            }
+            if (!departments.isEmpty()) all.add(r.get("department").in(departments));
+            if (!reasons.isEmpty()) all.add(r.get("recruitmentReason").in(reasons));
+            if (urgencyIds != null) {
+                all.add(urgencyIds.isEmpty() ? cb.disjunction() : r.get("urgencyLevelId").in(urgencyIds));
+            }
+            if ("none".equals(f.getCandidates())) all.add(cb.equal(r.get("candidateCount"), 0));
+            if ("some".equals(f.getCandidates())) all.add(cb.greaterThan(r.get("candidateCount"), 0));
+            if (f.getOlderThanDays() != null) {
+                all.add(cb.lessThan(r.get("submittedAt"), OffsetDateTime.now().minusDays(f.getOlderThanDays())));
+            }
+            if (f.getSubmittedFrom() != null) {
+                all.add(cb.greaterThanOrEqualTo(r.get("submittedAt"), f.getSubmittedFrom()));
+            }
+            if (f.getSubmittedBefore() != null) {
+                all.add(cb.lessThan(r.get("submittedAt"), f.getSubmittedBefore()));
+            }
+            return cb.and(all.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        };
+    }
+
+    /** Valeurs distinctes non vides d'un filtre : le champ unique puis la liste. */
+    private static List<String> merged(String single, List<String> many) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        if (single != null && !single.isBlank()) out.add(single);
+        if (many != null) many.stream().filter(v -> v != null && !v.isBlank()).forEach(out::add);
+        return List.copyOf(out);
+    }
+
+    /** Ids des niveaux d'urgence portant l'un de ces libellés (français, sinon anglais). */
+    private List<Long> urgencyIdsOf(List<String> labels) {
+        String marks = String.join(",", java.util.Collections.nCopies(labels.size(), "?"));
+        List<Object> args = new java.util.ArrayList<>(labels);
+        args.addAll(labels);
+        return jdbc.queryForList("SELECT id FROM [dbo].[configurable_list_values] WHERE label_fr IN (" + marks + ") "
+                + "OR (label_fr IS NULL AND label_en IN (" + marks + "))", Long.class, args.toArray());
     }
 
     /** The caller's ?sort= when it sent one, else the historical order: newest submission first. */

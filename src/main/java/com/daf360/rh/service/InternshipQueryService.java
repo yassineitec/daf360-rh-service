@@ -72,7 +72,7 @@ public class InternshipQueryService {
                      + " OR CONCAT(i.first_name, ' ', i.last_name) LIKE ? ESCAPE '\\')");
             Collections.addAll(p, like, like, like, like);
         }
-        appendCommon(sql, p, f.typeId(), f.departmentId(), f.supervisorId(), f.status(), f.from(), f.to());
+        appendCommon(sql, p, f.typeIds(), f.departmentIds(), f.supervisorIds(), f.status(), f.from(), f.to());
         sql.append(" ORDER BY s.start_date DESC, i.id DESC");
         List<ListRow> rows = jdbc.query(sql.toString(), (rs, n) -> ListRow.of(rs), p.toArray());
         return toListRows(rows);
@@ -132,7 +132,7 @@ public class InternshipQueryService {
         StringBuilder sql = new StringBuilder(base(todayPays(paysIds))).append(PLANNING_COLUMNS).append("WHERE 1 = 1");
         if (paysIds != null) sql.append(" AND i.pays_id IN (").append(joinIds(paysIds)).append(")");
         if (!f.archived()) sql.append(" AND i.archived = 0");
-        appendCommon(sql, p, f.typeId(), f.departmentId(), f.supervisorId(), f.status(), f.from(), f.to());
+        appendCommon(sql, p, f.typeIds(), f.departmentIds(), f.supervisorIds(), f.status(), f.from(), f.to());
         sql.append(" ORDER BY s.start_date, s.id");
         return planningItems(sql.toString(), p);
     }
@@ -241,9 +241,9 @@ public class InternshipQueryService {
                 LEFT JOIN dbo.internships t ON t.id = doc.internship_id
                 WHERE doc.deleted = 0""");
         if (paysIds != null) sql.append(" AND i.pays_id IN (").append(joinIds(paysIds)).append(")");
-        if (f.typeId() != null)       { sql.append(" AND doc.type_value_id = ?"); p.add(f.typeId()); }
-        if (f.internId() != null)     { sql.append(" AND doc.intern_id = ?");     p.add(f.internId()); }
-        if (f.internshipId() != null) { sql.append(" AND doc.internship_id = ?"); p.add(f.internshipId()); }
+        appendIds(sql, p, "doc.type_value_id", f.typeIds());
+        appendIds(sql, p, "doc.intern_id", f.internIds());
+        appendIds(sql, p, "doc.internship_id", f.internshipIds());
         if (f.q() != null && !f.q().isBlank()) {
             String like = "%" + escapeLike(f.q().trim()) + "%";
             sql.append(" AND (i.last_name LIKE ? ESCAPE '\\' OR i.first_name LIKE ? ESCAPE '\\' OR i.matricule LIKE ? ESCAPE '\\'"
@@ -296,11 +296,11 @@ public class InternshipQueryService {
         return paysIds != null ? paysIds : jdbc.queryForList("SELECT DISTINCT pays_id FROM dbo.interns", Long.class);
     }
 
-    private static void appendCommon(StringBuilder sql, List<Object> p, Long typeId, Long departmentId, Long supervisorId,
-                                     List<InternshipStatus> status, LocalDate from, LocalDate to) {
-        if (typeId != null)       { sql.append(" AND s.type_value_id = ?");      p.add(typeId); }
-        if (departmentId != null) { sql.append(" AND s.department_id = ?");      p.add(departmentId); }
-        if (supervisorId != null) { sql.append(" AND s.supervisor_user_id = ?"); p.add(supervisorId); }
+    private static void appendCommon(StringBuilder sql, List<Object> p, List<Long> typeIds, List<Long> departmentIds,
+                                     List<Long> supervisorIds, List<InternshipStatus> status, LocalDate from, LocalDate to) {
+        appendIds(sql, p, "s.type_value_id", typeIds);
+        appendIds(sql, p, "s.department_id", departmentIds);
+        appendIds(sql, p, "s.supervisor_user_id", supervisorIds);
         List<InternshipStatus> st = status == null ? List.of() : status.stream().filter(Objects::nonNull).distinct().toList();
         if (!st.isEmpty()) {
             sql.append(" AND s.status IN (").append(st.stream().map(x -> "?").collect(Collectors.joining(", "))).append(")");
@@ -309,6 +309,15 @@ public class InternshipQueryService {
         // période = chevauchement avec [start_date, fin effective]
         if (to != null)   { sql.append(" AND s.start_date <= ?");    p.add(to); }
         if (from != null) { sql.append(" AND s.effective_end >= ?"); p.add(from); }
+    }
+
+    /** Filtre à choix multiple sur un identifiant : {@code = ?} pour une valeur, {@code IN (?, ?)} au-delà, rien si vide. */
+    private static void appendIds(StringBuilder sql, List<Object> p, String column, List<Long> ids) {
+        List<Long> kept = ids == null ? List.of() : ids.stream().filter(Objects::nonNull).distinct().toList();
+        if (kept.isEmpty()) return;
+        if (kept.size() == 1) { sql.append(" AND ").append(column).append(" = ?"); p.add(kept.get(0)); return; }
+        sql.append(" AND ").append(column).append(" IN (").append(kept.stream().map(x -> "?").collect(Collectors.joining(", "))).append(")");
+        p.addAll(kept);
     }
 
     private List<PlanningItemDto> planningItems(String sql, List<Object> params) {

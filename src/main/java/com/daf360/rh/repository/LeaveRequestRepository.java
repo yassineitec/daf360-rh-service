@@ -21,6 +21,11 @@ import java.util.List;
  * compile time. Each screen here gets a named method whose parameters say exactly what it
  * filters on, and every optional parameter follows the same `:p IS NULL OR ...` shape so one
  * method serves a screen whether or not its filters are filled in.
+ *
+ * Multi-sélection (2026-12-29) : l'état et le type des listes se filtrent sur une LISTE
+ * ({@code :etatsAll = 1 OR l.etatDemande IN :etats}) — {@code etatsAll}/{@code typesAll} à 1
+ * quand rien n'est coché, la liste recevant alors une valeur bouche-trou pour que {@code IN}
+ * reste valide (même forme que {@code :scopeAll}/{@code :scopeIds}).
  */
 public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long> {
 
@@ -102,22 +107,24 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     @Query("""
             SELECT l FROM LeaveRequest l
             WHERE (l.responsableId = :managerId OR l.responsableAdjointId = :managerId)
-              AND (:etat IS NULL OR l.etatDemande = :etat)
+              AND (:etatsAll = 1 OR l.etatDemande IN :etats)
               AND (:from IS NULL OR l.dateDebut >= :from)
               AND (:to   IS NULL OR l.dateFin   <= :to)
               AND (:collaborateurId IS NULL OR l.collaborateurId = :collaborateurId)
-              AND (:type IS NULL OR l.type = :type)
+              AND (:typesAll = 1 OR l.type IN :types)
               AND (:search IS NULL
                    OR l.collaborateurId IN :searchIds
                    OR LOWER(l.reason) LIKE LOWER(CONCAT('%', :search, '%')))
               AND l.type NOT IN :hiddenTypes
             """)
     Page<LeaveRequest> findForManager(@Param("managerId") Long managerId,
-                                      @Param("etat") DemandeEtat etat,
+                                      @Param("etatsAll") int etatsAll,
+                                      @Param("etats") List<DemandeEtat> etats,
                                       @Param("from") LocalDate from,
                                       @Param("to") LocalDate to,
                                       @Param("collaborateurId") Long collaborateurId,
-                                      @Param("type") String type,
+                                      @Param("typesAll") int typesAll,
+                                      @Param("types") List<String> types,
                                       @Param("search") String search,
                                       @Param("searchIds") List<Long> searchIds,
                                       @Param("hiddenTypes") List<String> hiddenTypes,
@@ -154,7 +161,7 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
               AND (:from IS NULL OR l.dateDebut >= :from)
               AND (:to   IS NULL OR l.dateFin   <= :to)
               AND (:collaborateurId IS NULL OR l.collaborateurId = :collaborateurId)
-              AND (:type IS NULL OR l.type = :type)
+              AND (:typesAll = 1 OR l.type IN :types)
               AND (:search IS NULL
                    OR l.collaborateurId IN :searchIds
                    OR LOWER(l.reason) LIKE LOWER(CONCAT('%', :search, '%')))
@@ -164,7 +171,8 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
                                         @Param("from") LocalDate from,
                                         @Param("to") LocalDate to,
                                         @Param("collaborateurId") Long collaborateurId,
-                                        @Param("type") String type,
+                                        @Param("typesAll") int typesAll,
+                                        @Param("types") List<String> types,
                                         @Param("search") String search,
                                         @Param("searchIds") List<Long> searchIds,
                                         @Param("hiddenTypes") List<String> hiddenTypes);
@@ -191,8 +199,8 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
             SELECT l FROM LeaveRequest l
             WHERE (:scopeAll = 1 OR l.paysId IN :scopeIds)
               AND (:paysId IS NULL OR l.paysId = :paysId)
-              AND (:etat   IS NULL OR l.etatDemande = :etat)
-              AND (:type   IS NULL OR l.type = :type)
+              AND (:etatsAll = 1 OR l.etatDemande IN :etats)
+              AND (:typesAll = 1 OR l.type IN :types)
               AND (:from   IS NULL OR l.dateDebut >= :from)
               AND (:to     IS NULL OR l.dateFin   <= :to)
               AND (:collaborateurId IS NULL OR l.collaborateurId = :collaborateurId)
@@ -203,8 +211,10 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     Page<LeaveRequest> findGlobal(@Param("scopeAll") int scopeAll,
                                   @Param("scopeIds") List<Long> scopeIds,
                                   @Param("paysId") Long paysId,
-                                  @Param("etat") DemandeEtat etat,
-                                  @Param("type") String type,
+                                  @Param("etatsAll") int etatsAll,
+                                  @Param("etats") List<DemandeEtat> etats,
+                                  @Param("typesAll") int typesAll,
+                                  @Param("types") List<String> types,
                                   @Param("from") LocalDate from,
                                   @Param("to") LocalDate to,
                                   @Param("collaborateurId") Long collaborateurId,
@@ -227,8 +237,8 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     @Query("""
             SELECT l FROM LeaveRequest l
             WHERE l.collaborateurId IN :employeeIds
-              AND (:etat IS NULL OR l.etatDemande = :etat)
-              AND (:type IS NULL OR l.type = :type)
+              AND (:etatsAll = 1 OR l.etatDemande IN :etats)
+              AND (:typesAll = 1 OR l.type IN :types)
               AND (:from IS NULL OR l.dateDebut >= :from)
               AND (:to   IS NULL OR l.dateFin   <= :to)
               AND (:collaborateurId IS NULL OR l.collaborateurId = :collaborateurId)
@@ -238,8 +248,10 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
               AND l.type NOT IN :hiddenTypes
             """)
     Page<LeaveRequest> findForEmployees(@Param("employeeIds") List<Long> employeeIds,
-                                        @Param("etat") DemandeEtat etat,
-                                        @Param("type") String type,
+                                        @Param("etatsAll") int etatsAll,
+                                        @Param("etats") List<DemandeEtat> etats,
+                                        @Param("typesAll") int typesAll,
+                                        @Param("types") List<String> types,
                                         @Param("from") LocalDate from,
                                         @Param("to") LocalDate to,
                                         @Param("collaborateurId") Long collaborateurId,
@@ -280,8 +292,8 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
               AND l.createdBy <> l.collaborateurId
               AND (:actorId IS NULL OR l.createdBy = :actorId)
               AND (:scopeAll = 1 OR l.paysId IN :scopeIds)
-              AND (:etat IS NULL OR l.etatDemande = :etat)
-              AND (:type IS NULL OR l.type = :type)
+              AND (:etatsAll = 1 OR l.etatDemande IN :etats)
+              AND (:typesAll = 1 OR l.type IN :types)
               AND (:collaborateurId IS NULL OR l.collaborateurId = :collaborateurId)
               AND (:from IS NULL OR l.dateDebut >= :from)
               AND (:to   IS NULL OR l.dateFin   <= :to)
@@ -292,8 +304,10 @@ public interface LeaveRequestRepository extends JpaRepository<LeaveRequest, Long
     Page<LeaveRequest> findSettled(@Param("actorId") Long actorId,
                                    @Param("scopeAll") int scopeAll,
                                    @Param("scopeIds") List<Long> scopeIds,
-                                   @Param("etat") DemandeEtat etat,
-                                   @Param("type") String type,
+                                   @Param("etatsAll") int etatsAll,
+                                   @Param("etats") List<DemandeEtat> etats,
+                                   @Param("typesAll") int typesAll,
+                                   @Param("types") List<String> types,
                                    @Param("collaborateurId") Long collaborateurId,
                                    @Param("from") LocalDate from,
                                    @Param("to") LocalDate to,

@@ -302,6 +302,13 @@ public class CdiConversionService {
      */
     @Transactional(readOnly = true)
     public List<com.daf360.rh.history.HistoryEntryDto> history(LocalDate from, LocalDate to, Long actor) {
+        return history(from, to, actor, null);
+    }
+
+    /** Same, narrowed to the navbar flags (null / empty = the role's whole scope). */
+    @Transactional(readOnly = true)
+    public List<com.daf360.rh.history.HistoryEntryDto> history(LocalDate from, LocalDate to, Long actor,
+                                                               List<Long> requestedPaysIds) {
         requireAny(REQUEST, VALIDATE, ARBITRATE, HR, VIEW_CONTRACTS);
         var w = com.daf360.rh.history.HistorySupport.window(from, to);
         boolean seesAll = has(VALIDATE) || has(ARBITRATE) || has(HR) || has(VIEW_CONTRACTS);
@@ -313,7 +320,7 @@ public class CdiConversionService {
                 FROM [dbo].[cdi_conversion_request_steps] s
                 JOIN [dbo].[cdi_conversion_requests] r ON r.id = s.request_id
                 WHERE s.created_at >= ? AND s.created_at < ?
-                """ + com.daf360.rh.history.HistorySupport.paysFilter(tenantService.getPaysScope(), "r.pays_id")
+                """ + com.daf360.rh.history.HistorySupport.paysFilter(tenantService.resolvePaysList(requestedPaysIds), "r.pays_id")
                 + own + " ORDER BY s.created_at DESC, s.id DESC";
 
         record Row(long id, String action, Long actor, String comment, BigDecimal salary, LocalDate start,

@@ -73,6 +73,9 @@ public class EmployeeRequestService {
     private static final ZoneId PARIS = ZoneId.of("Europe/Paris");
     private static final List<RequestStatus> OPEN_STATUSES =
             List.of(RequestStatus.SUBMITTED, RequestStatus.IN_REVIEW, RequestStatus.PENDING_L2);
+    /** Les demandes qui ont une réponse — l'historique /rh/requests-history. */
+    private static final List<RequestStatus> DECIDED_STATUSES =
+            List.of(RequestStatus.APPROVED, RequestStatus.REJECTED, RequestStatus.CANCELLED);
 
     private final EmployeeRequestRepository    requestRepo;
     private final RequestApprovalRepository    approvalRepo;
@@ -83,6 +86,8 @@ public class EmployeeRequestService {
     private final NotificationRoutingService   notificationRoutingService;
     private final AuditService                 auditService;
     private final JdbcTemplate                 jdbc;
+    /** Recherche par nom des écrans RH (→ ids de profils), appliquée par la base. */
+    private final EmployeeNameSearch           nameSearch;
     private final com.daf360.rh.security.TenantService tenantService;
     private final com.daf360.rh.service.photo.PendingPhotoStore pendingPhotos;
     private final EmployeeProfileService       profileService;
@@ -695,25 +700,113 @@ public class EmployeeRequestService {
         // tel quel, et un paysId SANS statut tombait sur findAll — toutes les demandes de
         // toutes les entités. Désormais : les drapeaux de la navbar croisés avec le périmètre
         // du rôle ; rien de demandé = tout ce périmètre ; null = rôle « Tous les pays ».
-        List<Long> paysIds = tenantService.resolvePaysList(filter.getPaysIds());
-        Pageable sorted = withDefaultSort(pageable);
-        Page<EmployeeRequest> page;
-        if (!hasAuthority(auth, HR_DESK)) {
-            // A second approver who is not of the RH desk: the two-approval requests only.
-            Specification<EmployeeRequest> spec = twoApprovals(paysIds, filter.getStatus());
-            page = requestRepo.findAll(onlyOpen(filter) ? spec.and(openIn(null)) : spec, sorted);
-        } else if (onlyOpen(filter)) {
-            page = requestRepo.findAll(openIn(paysIds), sorted);
-        } else if (paysIds == null) {
-            page = filter.getStatus() != null
-                    ? requestRepo.findByStatus(filter.getStatus(), sorted)
-                    : requestRepo.findAll(sorted);
-        } else {
-            page = filter.getStatus() != null
-                    ? requestRepo.findByPaysIdInAndStatus(paysIds, filter.getStatus(), sorted)
-                    : requestRepo.findByPaysIdIn(paysIds, sorted);
-        }
+        // Tous les filtres (pays, statut, ouvertes / décidées, type, recherche, urgence, dates)
+        // sont des prédicats d'une même requête : la base filtre AVANT de paginer, et le total
+        // comme les pages portent sur le résultat filtré — avant, l'écran rejouait recherche et
+        // panneau sur la seule page chargée, et `typeId` n'était même pas appliqué ici.
+        Page<EmployeeRequest> page = requestRepo.findAll(rhDeskSpec(filter, auth), withDefaultSort(pageable));
         return page.map(r -> toDto(r, safeType(r.getRequestTypeId())));
+    }
+
+    /**
+     * Compteurs des cartes KPI des écrans RH, sur TOUT le résultat (pas la page) : mêmes
+     * filtres que {@link #listRequests}. Par statut, et par urgence SLA pour les demandes en cours.
+     */
+    @Transactional(readOnly = true)
+    public Map<String, Long> countRequests(RequestFilterDto filter, Authentication auth) {
+        Specification<EmployeeRequest> base = rhDeskSpec(filter, auth);
+        Map<String, Long> counts = new java.util.LinkedHashMap<>();
+        counts.put("total", requestRepo.count(base));
+        for (RequestStatus s : RequestStatus.values()) {
+            counts.put(s.name(), requestRepo.count(base.and((r, q, cb) -> cb.equal(r.get("status"), s))));
+        }
+        for (String level : List.of("critical", "warning", "ok")) {
+            counts.put(level, requestRepo.count(base.and(openIn(null)).and(urgencyIs(level))));
+        }
+        return counts;
+    }
+
+    /** Délai SLA d'une demande en cours, comme l'écran : dépôt + 3 jours (72 h). */
+    private static final java.time.Duration SLA = java.time.Duration.ofHours(72);
+
+    /**
+     * La vue RH (inbox, historique) : par PAYS. Avant (2026-11-23) le pays demandé était pris
+     * tel quel, et un paysId SANS statut tombait sur findAll — toutes les demandes de toutes
+     * les entités. Désormais : les drapeaux de la navbar croisés avec le périmètre du rôle ;
+     * rien de demandé = tout ce périmètre ; null = rôle « Tous les pays ».
+     */
+    private Specification<EmployeeRequest> rhDeskSpec(RequestFilterDto filter, Authentication auth) {
+        List<Long> paysIds = tenantService.resolvePaysList(filter.getPaysIds());
+        Specification<EmployeeRequest> spec = hasAuthority(auth, HR_DESK)
+                ? paysIn(paysIds)
+                // A second approver who is not of the RH desk: the two-approval requests only.
+                : twoApprovals(paysIds, null);
+        if (filter.getStatus() != null) {
+            RequestStatus status = filter.getStatus();
+            spec = spec.and((r, q, cb) -> cb.equal(r.get("status"), status));
+        } else if (onlyOpen(filter)) {
+            spec = spec.and(openIn(null));
+        }
+        return spec.and(panelFilters(filter));
+    }
+
+    private static Specification<EmployeeRequest> paysIn(List<Long> paysIds) {
+        return (r, q, cb) -> paysIds == null ? cb.conjunction()
+                : paysIds.isEmpty() ? cb.disjunction() : r.get("paysId").in(paysIds);
+    }
+
+    /** Recherche et panneau Filtres ; un champ vide ne filtre rien. */
+    private Specification<EmployeeRequest> panelFilters(RequestFilterDto f) {
+        String term = nameSearch.normalise(f.getSearch());
+        List<Long> profileIds = term == null ? null : nameSearch.profileIds(term);
+        Specification<EmployeeRequest> panel = (r, q, cb) -> {
+            List<Predicate> all = new ArrayList<>();
+            if (f.isDecided()) all.add(r.get("status").in(DECIDED_STATUSES));
+            if (f.getStatuses() != null && !f.getStatuses().isEmpty()) all.add(r.get("status").in(f.getStatuses()));
+            // Types : typeId (un seul, anciens appelants) et typeIds (choix multiple) fusionnés.
+            java.util.Set<Long> types = new java.util.LinkedHashSet<>();
+            if (f.getTypeIds() != null) f.getTypeIds().forEach(id -> { if (id != null) types.add(id); });
+            if (f.getTypeId() != null) types.add(f.getTypeId());
+            if (!types.isEmpty()) all.add(r.get("requestTypeId").in(types));
+            if (profileIds != null) all.add(r.get("employeeProfileId").in(profileIds));
+            if (f.getSubmittedFrom() != null)
+                all.add(cb.greaterThanOrEqualTo(r.get("submissionDate"), f.getSubmittedFrom()));
+            if (f.getSubmittedBefore() != null)
+                all.add(cb.lessThan(r.get("submissionDate"), f.getSubmittedBefore()));
+            // Annuler ne pose jamais `resolutionDate` : c'est `updatedAt` qui date l'annulation.
+            var decidedAt = cb.coalesce(r.<java.time.OffsetDateTime>get("resolutionDate"),
+                                        r.<java.time.OffsetDateTime>get("updatedAt"));
+            if (f.getDecidedFrom() != null) all.add(cb.greaterThanOrEqualTo(decidedAt, f.getDecidedFrom()));
+            if (f.getDecidedBefore() != null) all.add(cb.lessThan(decidedAt, f.getDecidedBefore()));
+            return cb.and(all.toArray(new Predicate[0]));
+        };
+        return panel.and(urgencyIs(f.getUrgency()));
+    }
+
+    /** Fenêtre « bientôt » : les dernières 24 h avant l'échéance. */
+    private static final java.time.Duration SOON = java.time.Duration.ofHours(24);
+
+    /**
+     * Urgence SLA, même règle que l'écran (échéance = dépôt + 72 h) : critical = échue,
+     * warning = échéance dans les 24 h, ok = plus de 24 h restantes (déposée il y a moins de
+     * 48 h). L'ancienne règle « ok = échéance au-delà de 72 h » ne pouvait jamais être vraie
+     * (une demande n'est pas déposée dans le futur) : la carte et le filtre « OK » restaient à 0.
+     * {@code null} ou inconnue = pas de filtre.
+     */
+    private static Specification<EmployeeRequest> urgencyIs(String level) {
+        return (r, q, cb) -> {
+            if (level == null) return cb.conjunction();
+            java.time.OffsetDateTime now = java.time.OffsetDateTime.now();
+            java.time.OffsetDateTime dueNow = now.minus(SLA);              // déposée avant = échue
+            java.time.OffsetDateTime soonFrom = now.minus(SLA.minus(SOON)); // déposée avant = moins de 24 h restantes
+            var submitted = r.<java.time.OffsetDateTime>get("submissionDate");
+            return switch (level) {
+                case "critical" -> cb.lessThan(submitted, dueNow);
+                case "warning"  -> cb.and(cb.greaterThanOrEqualTo(submitted, dueNow), cb.lessThanOrEqualTo(submitted, soonFrom));
+                case "ok"       -> cb.greaterThan(submitted, soonFrom);
+                default         -> cb.conjunction();
+            };
+        };
     }
 
     private static boolean onlyOpen(RequestFilterDto filter) {

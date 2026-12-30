@@ -50,8 +50,9 @@ public class OnboardingController {
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
                     iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
-                    iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
-        return candidateHistoryService.onboardingHistory(from, to);
+                    iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) java.util.List<Long> paysId) {   // drapeaux de la navbar
+        return candidateHistoryService.onboardingHistory(from, to, paysId);
     }
 
     /** « Activité » panel of one onboarding file — the new arrival's whole road, newest first. */

@@ -1,7 +1,7 @@
 package com.daf360.rh.controller;
 
 import com.daf360.rh.domain.Autorisation;
-import com.daf360.rh.domain.enums.DemandeEtat;
+import jakarta.servlet.http.HttpServletRequest;
 import com.daf360.rh.dto.autorisation.AutorisationCreate;
 import com.daf360.rh.dto.autorisation.AutorisationDecision;
 import com.daf360.rh.dto.autorisation.AutorisationDto;
@@ -30,6 +30,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static com.daf360.rh.controller.MultiValueParams.etats;
+
 /**
  * Autorisations — short paid absences, in minutes.
  *
@@ -50,6 +52,7 @@ public class AutorisationController {
 
     private final AutorisationService service;
     private final AutorisationMapper mapper;
+    private final com.daf360.rh.export.AbsenceExportBalances exportBalances;
     private final AutorisationRulesAdminService rulesAdmin;
 
     /** Sortable columns, as an allow-list — the value reaches a JPA Sort. */
@@ -139,47 +142,52 @@ public class AutorisationController {
 
     @GetMapping("/mine")
     @PreAuthorize("hasAuthority('ADD_LEAVE') or hasAuthority('GET_LEAVES')")
-    public Map<String, Object> mine(@RequestParam(defaultValue = "0") int page,
-                                    @RequestParam(defaultValue = "10") int size,
-                                    @RequestParam(required = false) String sort,
-                                    @RequestParam(required = false) String dir,
-                                    @RequestParam(defaultValue = "fr") String lang,
-                                    Authentication auth) {
-        return envelope(service.mine(actorId(auth), PageRequest.of(page, size, sortOf(sort, dir))), lang);
-    }
-
-    /** The approver's queue. */
-    @GetMapping("/queue")
-    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
-    public Map<String, Object> queue(@RequestParam(required = false) DemandeEtat etat,
-                                     @RequestParam(defaultValue = "0") int page,
-                                     @RequestParam(defaultValue = "10") int size,
-                                     @RequestParam(required = false) String sort,
-                                     @RequestParam(required = false) String dir,
-                                     @RequestParam(defaultValue = "fr") String lang,
-                                     Authentication auth) {
-        return envelope(service.managerQueue(actorId(auth), etat,
-                PageRequest.of(page, size, sortOf(sort, dir))), lang);
-    }
-
-    /** Everyone reporting into the caller, down the role hierarchy. */
-    @GetMapping("/team")
-    @PreAuthorize("hasAuthority('GET_EMPLOYEES_LEAVES')")
-    public Map<String, Object> team(@RequestParam(required = false) DemandeEtat etat,
+    public Map<String, Object> mine(HttpServletRequest request,   // etat : un ou plusieurs (paramètres répétés, MultiValueParams)
+                                    @RequestParam(required = false) String search,
                                     @RequestParam(defaultValue = "0") int page,
                                     @RequestParam(defaultValue = "10") int size,
                                     @RequestParam(required = false) String sort,
                                     @RequestParam(required = false) String dir,
                                     @RequestParam(defaultValue = "fr") String lang,
                                     Authentication auth) {
-        return envelope(service.team(actorId(auth), etat,
+        return envelope(service.mine(actorId(auth), etats(request), search, PageRequest.of(page, size, sortOf(sort, dir))), lang);
+    }
+
+    /** The approver's queue. */
+    @GetMapping("/queue")
+    @PreAuthorize("hasAuthority('GET_LEAVES') or hasAuthority('RESPONSE_LEAVE')")
+    public Map<String, Object> queue(HttpServletRequest request,   // etat : un ou plusieurs (paramètres répétés, MultiValueParams)
+                                     @RequestParam(required = false) String search,  // nom du collaborateur ou motif
+                                     @RequestParam(defaultValue = "0") int page,
+                                     @RequestParam(defaultValue = "10") int size,
+                                     @RequestParam(required = false) String sort,
+                                     @RequestParam(required = false) String dir,
+                                     @RequestParam(defaultValue = "fr") String lang,
+                                     Authentication auth) {
+        return envelope(service.managerQueue(actorId(auth), etats(request), search,
+                PageRequest.of(page, size, sortOf(sort, dir))), lang);
+    }
+
+    /** Everyone reporting into the caller, down the role hierarchy. */
+    @GetMapping("/team")
+    @PreAuthorize("hasAuthority('GET_EMPLOYEES_LEAVES')")
+    public Map<String, Object> team(HttpServletRequest request,   // etat : un ou plusieurs (paramètres répétés, MultiValueParams)
+                                    @RequestParam(required = false) String search,  // nom du collaborateur ou motif
+                                    @RequestParam(defaultValue = "0") int page,
+                                    @RequestParam(defaultValue = "10") int size,
+                                    @RequestParam(required = false) String sort,
+                                    @RequestParam(required = false) String dir,
+                                    @RequestParam(defaultValue = "fr") String lang,
+                                    Authentication auth) {
+        return envelope(service.team(actorId(auth), etats(request), search,
                 PageRequest.of(page, size, sortOf(sort, dir))), lang);
     }
 
     /** Country-wide, bounded by the caller's role pays scope. */
     @GetMapping("/global")
     @PreAuthorize("hasAuthority('GET_GLOBAL_LEAVES')")
-    public Map<String, Object> global(@RequestParam(required = false) DemandeEtat etat,
+    public Map<String, Object> global(HttpServletRequest request,   // etat : un ou plusieurs (paramètres répétés, MultiValueParams)
+                                      @RequestParam(required = false) String search,  // nom du collaborateur ou motif
                                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                       @RequestParam(defaultValue = "0") int page,
@@ -188,33 +196,42 @@ public class AutorisationController {
                                       @RequestParam(required = false) String dir,
                                       @RequestParam(defaultValue = "fr") String lang,
                                       @RequestParam(required = false) List<Long> paysId) {   // drapeaux de la navbar : 179,64
-        return envelope(service.global(paysId, etat, from, to,
+        return envelope(service.global(paysId, etats(request), from, to, search,
                 PageRequest.of(page, size, sortOf(sort, dir))), lang);
     }
 
     /** The global list as an Excel file — same filters and scope, unpaged up to MAX_ROWS. */
     @GetMapping("/global/export")
     @PreAuthorize("hasAuthority('GET_GLOBAL_LEAVES')")
-    public ResponseEntity<byte[]> exportGlobal(@RequestParam(required = false) DemandeEtat etat,
+    public ResponseEntity<byte[]> exportGlobal(HttpServletRequest request,   // etat : un ou plusieurs (paramètres répétés, MultiValueParams)
+                                               @RequestParam(required = false) String search,  // nom du collaborateur ou motif
                                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
                                                @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
                                                @RequestParam(required = false) String sort,
                                                @RequestParam(required = false) String dir,
                                                @RequestParam(defaultValue = "fr") String lang,
                                                @RequestParam(required = false) List<Long> paysId) {   // drapeaux de la navbar : 179,64
-        List<AutorisationDto> rows = mapper.toDtos(service.global(paysId, etat, from, to,
+        List<AutorisationDto> rows = mapper.toDtos(service.global(paysId, etats(request), from, to, search,
                 PageRequest.of(0, XlsxExport.MAX_ROWS, sortOf(sort, dir))).getContent(), lang);
         boolean fr = !"en".equalsIgnoreCase(lang);
+        // Les trois soldes (congé, autorisation, télétravail) et leur consommation de l'année, dans
+        // les trois exports, par collaborateur (2026-12-30).
+        var figures = exportBalances.all(rows.stream().map(AutorisationDto::getCollaborateurId).toList());
         return XlsxExport.response("autorisations.xlsx", fr ? "Autorisations" : "Short absences",
+                com.daf360.rh.export.AbsenceExportBalances.withBalancesHeaders(fr,
                 fr ? List.of("Matricule", "Collaborateur", "Date", "Début", "Fin", "Durée (min)", "État", "Responsable",
                              "Décidé le", "Décidé par", "Motif", "Motif de refus", "Motif d'annulation", "Saisi par")
                    : List.of("Employee ID", "Employee", "Date", "Start", "End", "Duration (min)", "State", "Manager",
-                             "Decided on", "Decided by", "Reason", "Rejection reason", "Cancellation reason", "Filed by"),
-                rows.stream().map(d -> java.util.Arrays.<Object>asList(
+                             "Decided on", "Decided by", "Reason", "Rejection reason", "Cancellation reason", "Filed by")),
+                rows.stream().map(d -> {
+                    var cells = new java.util.ArrayList<Object>(java.util.Arrays.<Object>asList(
                         d.getCollaborateurMatricule(), d.getCollaborateurNom(), d.getDateAutorisation(), d.getStartTime(), d.getEndTime(),
                         d.getDureeMinutes(), XlsxExport.stateLabel(d.getEtatDemande(), lang), d.getResponsableNom(),
                         d.getDateValidation(), d.getDecidedByNom(), d.getReason(), d.getMotifRefus(),
-                        d.getMotifAnnulation(), d.getCreatedByNom())).toList());
+                        d.getMotifAnnulation(), d.getCreatedByNom()));
+                    cells.addAll(com.daf360.rh.export.AbsenceExportBalances.cells(figures.get(d.getCollaborateurId()), fr));
+                    return (List<Object>) cells;
+                }).toList());
     }
 
     /**
@@ -275,7 +292,10 @@ public class AutorisationController {
     // ═══ Plumbing ════════════════════════════════════════════════════════════
 
     private static Sort sortOf(String key, String dir) {
-        String field = (key != null && SORTABLE.contains(key)) ? key : "dateAutorisation";
+        // « etat » = the État column of the list (its badge): the stored etatDemande. Unknown to
+        // SORTABLE, it used to fall back to the date order while the header showed an arrow.
+        String k = "etat".equals(key) ? "etatDemande" : key;
+        String field = (k != null && SORTABLE.contains(k)) ? k : "dateAutorisation";
         return Sort.by("asc".equalsIgnoreCase(dir) ? Sort.Direction.ASC : Sort.Direction.DESC, field);
     }
 

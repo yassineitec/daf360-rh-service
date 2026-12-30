@@ -54,6 +54,8 @@ public interface CandidateRepository extends JpaRepository<Candidate, Long> {
           AND (:search IS NULL
                OR LOWER(c.firstName) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.lastName)  LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.firstName, ' ', c.lastName)) LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.lastName, ' ', c.firstName)) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.emailPersonal) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.appliedPosition) LIKE LOWER(CONCAT('%', :search, '%')))
         ORDER BY c.createdAt DESC
@@ -64,91 +66,60 @@ public interface CandidateRepository extends JpaRepository<Candidate, Long> {
             @Param("search")  String search);
 
     /**
-     * Paged list behind the recruitment board / list. Every filter is optional (null = not
-     * applied). {@code spontaneousOnly} keeps only candidatures answering no recruitment
-     * demand; {@code createdFrom} is inclusive, {@code createdTo} exclusive.
+     * Paged list behind the recruitment board / list. Every filter is optional: each list
+     * comes with an {@code all…} flag (true = not applied; the list then holds a placeholder
+     * so {@code IN} stays valid). Statuses carry either the ticked statuses or a pipeline
+     * stage's set. Demands: a candidature passes if it answers one of {@code demandIds}, or
+     * answers none while {@code withSpontaneous} is set. {@code createdFrom} is inclusive,
+     * {@code createdTo} exclusive.
      */
     @Query(value = """
         SELECT c FROM Candidate c
-        WHERE (:status IS NULL OR c.status = :status)
+        WHERE (:allStatuses = true OR c.status IN :statuses)
           AND (:allPays = true OR c.paysId IN :paysIds)
           AND (:search IS NULL
                OR LOWER(c.firstName) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.lastName)  LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.firstName, ' ', c.lastName)) LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.lastName, ' ', c.firstName)) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.emailPersonal) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.appliedPosition) LIKE LOWER(CONCAT('%', :search, '%')))
-          AND (:departmentId IS NULL OR c.department.id = :departmentId)
-          AND (:demandId IS NULL OR c.recruitmentDemandId = :demandId)
-          AND (:spontaneousOnly = false OR c.recruitmentDemandId IS NULL)
+          AND (:allDepartments = true OR c.department.id IN :departmentIds)
+          AND (:allDemands = true
+               OR c.recruitmentDemandId IN :demandIds
+               OR (:withSpontaneous = true AND c.recruitmentDemandId IS NULL))
           AND (:createdFrom IS NULL OR c.createdAt >= :createdFrom)
           AND (:createdTo IS NULL OR c.createdAt < :createdTo)
         """,
         countQuery = """
         SELECT COUNT(c) FROM Candidate c
-        WHERE (:status IS NULL OR c.status = :status)
+        WHERE (:allStatuses = true OR c.status IN :statuses)
           AND (:allPays = true OR c.paysId IN :paysIds)
           AND (:search IS NULL
                OR LOWER(c.firstName) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.lastName)  LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.firstName, ' ', c.lastName)) LIKE LOWER(CONCAT('%', :search, '%'))
+               OR LOWER(CONCAT(c.lastName, ' ', c.firstName)) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.emailPersonal) LIKE LOWER(CONCAT('%', :search, '%'))
                OR LOWER(c.appliedPosition) LIKE LOWER(CONCAT('%', :search, '%')))
-          AND (:departmentId IS NULL OR c.department.id = :departmentId)
-          AND (:demandId IS NULL OR c.recruitmentDemandId = :demandId)
-          AND (:spontaneousOnly = false OR c.recruitmentDemandId IS NULL)
+          AND (:allDepartments = true OR c.department.id IN :departmentIds)
+          AND (:allDemands = true
+               OR c.recruitmentDemandId IN :demandIds
+               OR (:withSpontaneous = true AND c.recruitmentDemandId IS NULL))
           AND (:createdFrom IS NULL OR c.createdAt >= :createdFrom)
           AND (:createdTo IS NULL OR c.createdAt < :createdTo)
         """)
     Page<Candidate> searchPaged(
-            @Param("status")          CandidateStatus status,
-            @Param("allPays")         boolean allPays,
-            @Param("paysIds")         Collection<Long> paysIds,
-            @Param("search")          String search,
-            @Param("departmentId")    Long departmentId,
-            @Param("demandId")        Long demandId,
-            @Param("spontaneousOnly") boolean spontaneousOnly,
-            @Param("createdFrom")     OffsetDateTime createdFrom,
-            @Param("createdTo")       OffsetDateTime createdTo,
-            Pageable pageable);
-
-    /** Same filters as {@link #searchPaged}, for a pipeline stage (a set of statuses). */
-    @Query(value = """
-        SELECT c FROM Candidate c
-        WHERE c.status IN :statuses
-          AND (:allPays = true OR c.paysId IN :paysIds)
-          AND (:search IS NULL
-               OR LOWER(c.firstName)       LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.lastName)        LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.emailPersonal)   LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.appliedPosition) LIKE LOWER(CONCAT('%', :search, '%')))
-          AND (:departmentId IS NULL OR c.department.id = :departmentId)
-          AND (:demandId IS NULL OR c.recruitmentDemandId = :demandId)
-          AND (:spontaneousOnly = false OR c.recruitmentDemandId IS NULL)
-          AND (:createdFrom IS NULL OR c.createdAt >= :createdFrom)
-          AND (:createdTo IS NULL OR c.createdAt < :createdTo)
-        """,
-        countQuery = """
-        SELECT COUNT(c) FROM Candidate c
-        WHERE c.status IN :statuses
-          AND (:allPays = true OR c.paysId IN :paysIds)
-          AND (:search IS NULL
-               OR LOWER(c.firstName)       LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.lastName)        LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.emailPersonal)   LIKE LOWER(CONCAT('%', :search, '%'))
-               OR LOWER(c.appliedPosition) LIKE LOWER(CONCAT('%', :search, '%')))
-          AND (:departmentId IS NULL OR c.department.id = :departmentId)
-          AND (:demandId IS NULL OR c.recruitmentDemandId = :demandId)
-          AND (:spontaneousOnly = false OR c.recruitmentDemandId IS NULL)
-          AND (:createdFrom IS NULL OR c.createdAt >= :createdFrom)
-          AND (:createdTo IS NULL OR c.createdAt < :createdTo)
-        """)
-    Page<Candidate> searchByStatusesAndSearch(
+            @Param("allStatuses")     boolean allStatuses,
             @Param("statuses")        Collection<CandidateStatus> statuses,
             @Param("allPays")         boolean allPays,
             @Param("paysIds")         Collection<Long> paysIds,
             @Param("search")          String search,
-            @Param("departmentId")    Long departmentId,
-            @Param("demandId")        Long demandId,
-            @Param("spontaneousOnly") boolean spontaneousOnly,
+            @Param("allDepartments")  boolean allDepartments,
+            @Param("departmentIds")   Collection<Long> departmentIds,
+            @Param("allDemands")      boolean allDemands,
+            @Param("demandIds")       Collection<Long> demandIds,
+            @Param("withSpontaneous") boolean withSpontaneous,
             @Param("createdFrom")     OffsetDateTime createdFrom,
             @Param("createdTo")       OffsetDateTime createdTo,
             Pageable pageable);

@@ -24,7 +24,7 @@ public class AutorisationRulesDto {
     private String englishLabel;
     private String isoCode;
     /** How many active people the rules apply to — the figure that says whether it matters. */
-    private long employees;
+    private Long employees;   // Long : Jackson 3 refuse null dans un primitif (PUT sans ce champ → 400)
 
     private Integer dailyCapMinutes;
     private Integer monthlyCapMinutes;

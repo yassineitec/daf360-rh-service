@@ -398,7 +398,7 @@ public class InternalPayrollInputsController {
     private Integer monthlyAutorisationQuota(Long paysId) {
         if (paysId == null) return null;
         List<Integer> rows = jdbcTemplate.query(
-                "SELECT autorisation_monthly_minutes FROM [dbo].[pays] WHERE id = ?",
+                "SELECT COALESCE(solde_autorisation_minutes, autorisation_monthly_minutes) FROM [dbo].[pays] WHERE id = ?",
                 (rs, i) -> (Integer) rs.getObject(1, Integer.class), paysId);
         return rows.isEmpty() ? null : rows.get(0);
     }

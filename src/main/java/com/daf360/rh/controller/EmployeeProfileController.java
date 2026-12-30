@@ -192,13 +192,11 @@ public class EmployeeProfileController {
     @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<Page<EmployeeListItemDto>> listAllEmployees(
             @RequestParam(required = false) List<Long> pays,  // un ou plusieurs pays_id (drapeaux de la navbar) : pays=179,64
-            @RequestParam(required = false) String status,
+            // status / department / grade / contract : multi-sélection, lus sur `request`
+            // (paramètres répétés, voir multi()).
             @RequestParam(required = false) String search,
             // Matricule cabinet (employee_profiles.payroll_matricule), recherche partielle.
             @RequestParam(required = false) String matricule,
-            @RequestParam(required = false) String department,
-            @RequestParam(required = false) String grade,
-            @RequestParam(required = false) String contract,
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hireDateFrom,
             @RequestParam(required = false)
@@ -210,16 +208,17 @@ public class EmployeeProfileController {
             // department, pays, contractType, lifecycleStatus, hireDate) — see
             // EmployeeProfileService.employeeOrderBy. No sort = newest hire first.
             @PageableDefault(size = 12) Pageable pageable,
-            Authentication auth) {
+            Authentication auth,
+            jakarta.servlet.http.HttpServletRequest request) {
 
         ProfileFilterDto filter = new ProfileFilterDto();
         filter.setSearch(search);
         filter.setMatricule(matricule);
-        filter.setStatus(status);
+        filter.setStatuses(multi(request, "status"));
         filter.setPaysIds(pays);
-        filter.setDepartment(department);
-        filter.setGrade(grade);
-        filter.setContract(contract);
+        filter.setDepartments(multi(request, "department"));
+        filter.setGrades(multi(request, "grade"));
+        filter.setContracts(multi(request, "contract"));
         filter.setHireDateFrom(hireDateFrom);
         filter.setHireDateTo(hireDateTo);
         filter.setIncludeInactive(includeInactive);
@@ -233,18 +232,36 @@ public class EmployeeProfileController {
     /**
      * GET /api/hr/profiles/employees/stats
      *
-     * <p>The KPI cards above the profiles list. They follow the list's {@code pays} filter and
-     * nothing else — the search and the other filters leave them alone. Counted over
-     * {@code /employees}' default perimeter (people in service + accounts with no HR file),
-     * within the caller's pays scope: a pays outside it counts nothing, as in the list. Same
-     * access as {@code /employees}: counts of what the directory already lists.
+     * <p>The KPI cards above the profiles list. Since 2026-12-29 they take the very same
+     * criteria as {@code /employees} (pays, search, matricule, department, grade, status,
+     * contract, hire window, includeInactive), so the cards count the whole filtered result,
+     * every page included — not the page on screen. Without criteria: {@code /employees}'
+     * default perimeter (people in service + accounts with no HR file), within the caller's
+     * pays scope. Same access as {@code /employees}: counts of what the directory already lists.
      */
     @GetMapping("/employees/stats")
     @PreAuthorize("@profileAccess.canReadDirectory(authentication)")
     public ResponseEntity<com.daf360.rh.dto.profile.EmployeeStatsDto> employeeStats(
-            @RequestParam(required = false) List<Long> pays) {
+            @RequestParam(required = false) List<Long> pays,
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String matricule,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hireDateFrom,
+            @RequestParam(required = false)
+            @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate hireDateTo,
+            @RequestParam(defaultValue = "false") boolean includeInactive,
+            jakarta.servlet.http.HttpServletRequest request) {
         ProfileFilterDto filter = new ProfileFilterDto();
         filter.setPaysIds(pays);
+        filter.setStatuses(multi(request, "status"));
+        filter.setSearch(search);
+        filter.setMatricule(matricule);
+        filter.setDepartments(multi(request, "department"));
+        filter.setGrades(multi(request, "grade"));
+        filter.setContracts(multi(request, "contract"));
+        filter.setHireDateFrom(hireDateFrom);
+        filter.setHireDateTo(hireDateTo);
+        filter.setIncludeInactive(includeInactive);
         return ResponseEntity.ok(profileService.employeeStats(filter));
     }
 
@@ -457,5 +474,14 @@ public class EmployeeProfileController {
             if (theirs.equals("*") || theirs.equals(mine)) return true;
         }
         return false;
+    }
+
+    /**
+     * Every value of a repeated query param (`department=a&department=b`), as sent — never
+     * split on commas: some labels hold one (« Qualité, Sécurité & Environnement »).
+     */
+    private static List<String> multi(jakarta.servlet.http.HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        return values == null ? List.of() : List.of(values);
     }
 }

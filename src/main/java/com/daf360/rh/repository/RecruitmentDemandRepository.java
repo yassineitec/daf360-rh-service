@@ -5,12 +5,14 @@ import com.daf360.rh.domain.enums.RecruitmentDemandStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 
-public interface RecruitmentDemandRepository extends JpaRepository<RecruitmentDemand, Long> {
+public interface RecruitmentDemandRepository extends JpaRepository<RecruitmentDemand, Long>,
+        JpaSpecificationExecutor<RecruitmentDemand> {
 
     // No OrderBy in these names: a static OrderBy is applied *before* the Pageable's sort, which
     // made the front's ?sort= a mere tie-breaker. The default (newest first) is now set by the

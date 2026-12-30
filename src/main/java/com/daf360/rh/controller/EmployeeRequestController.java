@@ -50,6 +50,7 @@ public class EmployeeRequestController {
 
     /**
      * GET /api/hr/requests?profileId=&status=&typeId=&paysId=&open=&page=0&size=20
+     * typeId peut être répété (panneau Filtres, choix multiple) : typeId=3&typeId=7.
      */
     @GetMapping
     // Review RH-017: the RH desk (no profileId) = HR_UPDATE_PROFILE; one employee's requests =
@@ -59,22 +60,98 @@ public class EmployeeRequestController {
     public ResponseEntity<PageResponse<RequestResponseDto>> list(
             @RequestParam(required = false) Long          profileId,
             @RequestParam(required = false) RequestStatus status,
-            @RequestParam(required = false) Long          typeId,
             // Un ou plusieurs pays (drapeaux de la navbar) : paysId=179,64.
             @RequestParam(required = false) List<Long>    paysId,
             // Undecided requests only: the inbox, which must not lose one behind a page of decided ones.
             @RequestParam(defaultValue = "false") boolean open,
+            @ModelAttribute RequestPanelParams panel,
             @PageableDefault(size = 20) Pageable          pageable,
-            Authentication auth) {
+            Authentication auth,
+            // typeId : une ou plusieurs valeurs (paramètres répétés, voir typeIds()).
+            jakarta.servlet.http.HttpServletRequest request) {
 
         if (profileId != null) requestService.requireCanListFor(profileId, auth);
-        RequestFilterDto filter = new RequestFilterDto();
+        RequestFilterDto filter = panel.toFilter(status, typeIds(request), paysId, open);
         filter.setProfileId(profileId);
-        filter.setStatus(status);
-        filter.setTypeId(typeId);
-        filter.setPaysIds(paysId);
-        filter.setOpen(open);
         return ResponseEntity.ok(PageResponse.from(requestService.listRequests(filter, pageable, auth)));
+    }
+
+    /**
+     * GET /api/hr/requests/counts — cartes KPI des écrans RH (/rh/requests, historique) sur
+     * TOUTES les demandes filtrées : total, nombre par statut, et urgence SLA des demandes en
+     * cours (critical / warning / ok). Mêmes filtres que la liste RH (sans profileId).
+     */
+    @GetMapping("/counts")
+    @PreAuthorize("hasAnyAuthority('HR_UPDATE_PROFILE', 'RH_APPROVE_SENSITIVE_REQUESTS')")
+    public ResponseEntity<java.util.Map<String, Long>> counts(
+            @RequestParam(required = false) RequestStatus status,
+            @RequestParam(required = false) List<Long>    paysId,
+            @RequestParam(defaultValue = "false") boolean open,
+            @ModelAttribute RequestPanelParams panel,
+            Authentication auth,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return ResponseEntity.ok(requestService.countRequests(panel.toFilter(status, typeIds(request), paysId, open), auth));
+    }
+
+    /**
+     * Les types demandés : typeId répété (typeId=3&typeId=7), une seule valeur pour les anciens
+     * appelants. Lu à la main : un {@code List<Long>} de Spring découperait aussi sur les virgules.
+     * Une valeur non numérique répond 400, comme l'ancien {@code @RequestParam Long typeId}.
+     */
+    private static List<Long> typeIds(jakarta.servlet.http.HttpServletRequest request) {
+        String[] values = request.getParameterValues("typeId");
+        if (values == null) return List.of();
+        List<Long> ids = new java.util.ArrayList<>();
+        for (String v : values) {
+            if (v == null || v.isBlank()) continue;
+            try {
+                ids.add(Long.valueOf(v.trim()));
+            } catch (NumberFormatException e) {
+                throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "typeId invalide : " + v);
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Recherche et panneau Filtres des écrans RH, appliqués par le serveur avant la pagination.
+     * Les bornes de dates sont des instants (minuit LOCAL de l'écran) : début inclus, fin exclue.
+     */
+    @lombok.Data
+    public static class RequestPanelParams {
+        /** Décidées seulement (APPROVED / REJECTED / CANCELLED). */
+        private boolean decided;
+        /** Plusieurs statuts : statuses=APPROVED&statuses=REJECTED (ou séparés par des virgules). */
+        private List<RequestStatus> statuses;
+        /** Nom du collaborateur. */
+        private String search;
+        /** critical / warning / ok. */
+        private String urgency;
+        @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+        private java.time.OffsetDateTime submittedFrom;
+        @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+        private java.time.OffsetDateTime submittedBefore;
+        @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+        private java.time.OffsetDateTime decidedFrom;
+        @org.springframework.format.annotation.DateTimeFormat(iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE_TIME)
+        private java.time.OffsetDateTime decidedBefore;
+
+        RequestFilterDto toFilter(RequestStatus status, List<Long> typeIds, List<Long> paysId, boolean open) {
+            RequestFilterDto f = new RequestFilterDto();
+            f.setStatus(status);
+            f.setTypeIds(typeIds);
+            f.setPaysIds(paysId);
+            f.setOpen(open);
+            f.setDecided(decided);
+            f.setStatuses(statuses);
+            f.setSearch(search);
+            f.setUrgency(urgency);
+            f.setSubmittedFrom(submittedFrom);
+            f.setSubmittedBefore(submittedBefore);
+            f.setDecidedFrom(decidedFrom);
+            f.setDecidedBefore(decidedBefore);
+            return f;
+        }
     }
 
     /**

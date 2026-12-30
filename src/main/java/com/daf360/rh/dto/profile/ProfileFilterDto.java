@@ -17,6 +17,15 @@ public class ProfileFilterDto {
     private String    department;    // departments.label_fr
     private String    grade;         // grades.label_fr
     private String    contract;      // contract_type value
+    /**
+     * Multi-sélection des filtres de /rh/profiles (2026-12-29) — lues par /employees et
+     * /employees/stats, EN PLUS des champs uniques ci-dessus (que /api/hr/profiles garde).
+     * Vide ou null = pas de restriction ; plusieurs valeurs = l'une OU l'autre.
+     */
+    private java.util.List<String> statuses;
+    private java.util.List<String> departments;
+    private java.util.List<String> grades;
+    private java.util.List<String> contracts;
     private String    search;        // free-text — matches fullName / email via Users join
     private String    matricule;     // employee_profiles.payroll_matricule — LIKE %x% (/employees)
     /**

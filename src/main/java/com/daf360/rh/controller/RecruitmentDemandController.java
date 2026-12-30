@@ -39,17 +39,43 @@ public class RecruitmentDemandController {
             // périmètre du rôle. Était obligatoire et unique.
             @RequestParam(required = false) java.util.List<Long> paysId,
             @RequestParam(required = false) RecruitmentDemandStatus statut,
-            @PageableDefault(size = 20) Pageable pageable) {
-        return service.listByPays(paysId, statut, pageable);
+            @ModelAttribute RecruitmentDemandFilter filter,
+            @PageableDefault(size = 20) Pageable pageable,
+            // department / reason / urgency : une ou plusieurs valeurs (voir multi()).
+            jakarta.servlet.http.HttpServletRequest request) {
+        return service.listByPays(paysId, statut, multi(filter, request), pageable);
+    }
+
+    /** Cartes KPI et options des filtres de la liste RH, sur toutes les demandes filtrées. */
+    @GetMapping("/summary")
+    @PreAuthorize("hasPermission(null, 'RH_VIEW_RECRUITMENT_DEMAND') or hasPermission(null, 'RH_APPROVE_RECRUITMENT_DEMAND')")
+    public RecruitmentDemandListSummary summaryByPays(
+            @RequestParam(required = false) java.util.List<Long> paysId,
+            @RequestParam(required = false) RecruitmentDemandStatus statut,
+            @ModelAttribute RecruitmentDemandFilter filter,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return service.summarizeByPays(paysId, statut, multi(filter, request));
     }
 
     @GetMapping("/mine")
     @PreAuthorize("hasPermission(null, 'RH_CREATE_RECRUITMENT_DEMAND')")
     public Page<RecruitmentDemandSummary> listMine(
             @RequestParam(required = false) RecruitmentDemandStatus statut,
+            @ModelAttribute RecruitmentDemandFilter filter,
             @PageableDefault(size = 20) Pageable pageable,
-            Authentication auth) {
-        return service.listMine(actorId(auth), statut, pageable);
+            Authentication auth,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return service.listMine(actorId(auth), statut, multi(filter, request), pageable);
+    }
+
+    @GetMapping("/mine/summary")
+    @PreAuthorize("hasPermission(null, 'RH_CREATE_RECRUITMENT_DEMAND')")
+    public RecruitmentDemandListSummary summaryMine(
+            @RequestParam(required = false) RecruitmentDemandStatus statut,
+            @ModelAttribute RecruitmentDemandFilter filter,
+            Authentication auth,
+            jakarta.servlet.http.HttpServletRequest request) {
+        return service.summarizeMine(actorId(auth), statut, multi(filter, request));
     }
 
     /**
@@ -176,5 +202,29 @@ public class RecruitmentDemandController {
         } catch (NumberFormatException e) {
             return null;
         }
+    }
+
+    /**
+     * Choix multiple du panneau Filtres : chaque valeur de department / reason / urgency répétés
+     * (`department=a&department=b`), telle qu'envoyée — jamais découpée sur les virgules, certains
+     * libellés en contiennent (« Qualité, Sécurité & Environnement »). Une seule valeur reste valable.
+     */
+    private static RecruitmentDemandFilter multi(RecruitmentDemandFilter filter,
+                                                 jakarta.servlet.http.HttpServletRequest request) {
+        RecruitmentDemandFilter f = filter != null ? filter : new RecruitmentDemandFilter();
+        f.setDepartments(values(request, "department"));
+        f.setReasons(values(request, "reason"));
+        f.setUrgencies(values(request, "urgency"));
+        // Le binder joint les valeurs répétées dans le champ unique (« a,b ») : les listes priment.
+        if (f.getDepartments().size() > 1) f.setDepartment(null);
+        if (f.getReasons().size() > 1) f.setReason(null);
+        if (f.getUrgencies().size() > 1) f.setUrgency(null);
+        return f;
+    }
+
+    private static List<String> values(jakarta.servlet.http.HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        return values == null ? List.of()
+                : java.util.Arrays.stream(values).filter(v -> v != null && !v.isBlank()).toList();
     }
 }
