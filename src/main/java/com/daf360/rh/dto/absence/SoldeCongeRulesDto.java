@@ -29,6 +29,6 @@ public class SoldeCongeRulesDto {
     private BigDecimal congeJoursParMois;
     /** Sick-leave days acquired per month. */
     private BigDecimal maladieJoursParMois;
-    /** Autorisation acquired per month, in minutes (the screen edits hours). */
-    private Integer autorisationMinutesParMois;
+    /** Télétravail days acquired per month (V168, replaces the autorisation minutes of V166). */
+    private BigDecimal teletravailJoursParMois;
 }

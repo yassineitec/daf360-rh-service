@@ -297,8 +297,8 @@ public class AutorisationService {
         }
         List<Rules> rows = jdbcTemplate.query("""
                 SELECT autorisation_daily_minutes,
-                       -- Le tab « Solde congé » (solde_autorisation_minutes) prime ; sinon la règle d'autorisation.
-                       COALESCE(solde_autorisation_minutes, autorisation_monthly_minutes) AS autorisation_monthly_minutes,
+                       -- V168 : le « Solde congé » ne porte plus d'autorisation (remplacée par le télétravail).
+                       autorisation_monthly_minutes,
                        autorisation_max_per_day, autorisation_notice_days,
                        autorisation_requires_justif
                 FROM   pays WHERE id = ?

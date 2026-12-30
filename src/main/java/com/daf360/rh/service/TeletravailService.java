@@ -324,7 +324,9 @@ public class TeletravailService {
     public Rules rulesFor(Long paysId) {
         if (paysId == null) return Rules.defaults();
         List<Rules> rows = jdbcTemplate.query("""
-                SELECT tt_allowed_durations, tt_max_days_per_week, tt_max_days_per_month,
+                SELECT tt_allowed_durations, tt_max_days_per_week,
+                       -- V168 : le solde télétravail du « Solde congé » prime ; sinon la règle du pays.
+                       COALESCE(solde_teletravail_jours, tt_max_days_per_month) AS tt_max_days_per_month,
                        tt_notice_days, tt_uses_balance
                 FROM   pays WHERE id = ?
                 """,
