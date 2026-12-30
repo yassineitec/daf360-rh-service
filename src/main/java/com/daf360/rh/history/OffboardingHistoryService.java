@@ -64,8 +64,16 @@ public class OffboardingHistoryService {
      * @param reason departure reason code (the /type/:reason pages), null = every reason
      */
     public List<HistoryEntryDto> history(String reason, LocalDate from, LocalDate to) {
+        return history(reason, from, to, null);
+    }
+
+    /**
+     * @param paysIds the navbar flags (null / empty = the role's whole scope), crossed with the
+     *                scope — the tab shows the same countries as the Dossiers tab next to it.
+     */
+    public List<HistoryEntryDto> history(String reason, LocalDate from, LocalDate to, List<Long> paysIds) {
         HistorySupport.Window w = HistorySupport.window(from, to);
-        String scope = HistorySupport.paysFilter(tenantService.getPaysScope(), "wi.pays_id");
+        String scope = HistorySupport.paysFilter(tenantService.resolvePaysList(paysIds), "wi.pays_id");
         String reasonSql = reason != null && !reason.isBlank() ? " AND wi.departure_reason = ?" : "";
 
         String cols = """

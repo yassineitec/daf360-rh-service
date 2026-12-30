@@ -52,19 +52,24 @@ public class CandidateController {
     @GetMapping
     @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','HR_ONBOARDING','IT_PROVISIONING','ADMIN_ROLES')")
     public Page<CandidateListItem> list(
-            @RequestParam(required = false) CandidateStatus status,
+            // status / departmentId / demandId : un ou plusieurs (paramètres répétés, panneau
+            // Filtres en multi-sélection), lus plus bas — une seule valeur reste acceptée.
             @RequestParam(required = false) String stage,
             // Un ou plusieurs pays (drapeaux de la navbar) : paysId=179,64.
             @RequestParam(required = false) java.util.List<Long> paysId,
             @RequestParam(required = false) String search,
-            @RequestParam(required = false) Long departmentId,
-            @RequestParam(required = false) Long demandId,
             @RequestParam(defaultValue = "false") boolean spontaneous,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate createdFrom,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate createdTo,
-            @PageableDefault(size = 12) Pageable pageable) {
-        return candidateService.listCandidates(status, stage, paysId, search,
-                new CandidateListFilter(departmentId, demandId, spontaneous, createdFrom, createdTo),
+            @PageableDefault(size = 12) Pageable pageable,
+            jakarta.servlet.http.HttpServletRequest request) {
+        List<CandidateStatus> statuses = new java.util.ArrayList<>();
+        for (String s : multi(request, "status")) {
+            try { statuses.add(CandidateStatus.valueOf(s.trim())); } catch (IllegalArgumentException ignored) { }
+        }
+        return candidateService.listCandidates(statuses, stage, paysId, search,
+                new CandidateListFilter(multiIds(request, "departmentId"), multiIds(request, "demandId"),
+                        spontaneous, createdFrom, createdTo),
                 pageable);
     }
 
@@ -260,8 +265,9 @@ public class CandidateController {
     @PreAuthorize("hasAnyAuthority('VIEW_CANDIDATES','CREATE_CANDIDATE','RH_HIRE_CANDIDATE','HR_ONBOARDING')")
     public List<CandidateHistoryItem> getGlobalHistory(
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to) {
-        return candidateHistoryService.globalHistory(from, to);
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) List<Long> paysId) {   // drapeaux de la navbar
+        return candidateHistoryService.globalHistory(from, to, paysId);
     }
 
     /**
@@ -296,5 +302,23 @@ public class CandidateController {
         } catch (NumberFormatException e) {
             return 1L;
         }
+    }
+
+    /**
+     * Every value of a repeated query param (`status=a&status=b`), as sent — never split on
+     * commas, comme sur la liste des profils.
+     */
+    private static List<String> multi(jakarta.servlet.http.HttpServletRequest request, String name) {
+        String[] values = request.getParameterValues(name);
+        return values == null ? List.of() : List.of(values);
+    }
+
+    /** Les ids d'un paramètre répété ; une valeur non numérique est ignorée. */
+    private static List<Long> multiIds(jakarta.servlet.http.HttpServletRequest request, String name) {
+        List<Long> ids = new java.util.ArrayList<>();
+        for (String v : multi(request, name)) {
+            try { ids.add(Long.valueOf(v.trim())); } catch (NumberFormatException ignored) { }
+        }
+        return ids;
     }
 }

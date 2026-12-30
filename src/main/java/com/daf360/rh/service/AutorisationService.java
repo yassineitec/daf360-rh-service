@@ -1,6 +1,7 @@
 package com.daf360.rh.service;
 
 import com.daf360.rh.domain.Autorisation;
+import com.daf360.rh.common.InFilter;
 import com.daf360.rh.domain.enums.DemandeEtat;
 import com.daf360.rh.dto.autorisation.AutorisationCreate;
 import com.daf360.rh.dto.autorisation.AutorisationDecision;
@@ -55,6 +56,8 @@ import java.util.Map;
 public class AutorisationService {
 
     private final AutorisationRepository repository;
+    /** Barre de recherche : nom du collaborateur → ids (même règle que les congés). */
+    private final EmployeeNameSearch nameSearch;
     /** Every step of a request, for the chronology in its detail (see RequestHistoryRecorder). */
     private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
     private final LeaveApproverService approvers;
@@ -293,7 +296,9 @@ public class AutorisationService {
             return new Rules(null, null, null, null, Boolean.FALSE);
         }
         List<Rules> rows = jdbcTemplate.query("""
-                SELECT autorisation_daily_minutes, autorisation_monthly_minutes,
+                SELECT autorisation_daily_minutes,
+                       -- Le tab « Solde congé » (solde_autorisation_minutes) prime ; sinon la règle d'autorisation.
+                       COALESCE(solde_autorisation_minutes, autorisation_monthly_minutes) AS autorisation_monthly_minutes,
                        autorisation_max_per_day, autorisation_notice_days,
                        autorisation_requires_justif
                 FROM   pays WHERE id = ?
@@ -429,18 +434,38 @@ public class AutorisationService {
 
     @Transactional(readOnly = true)
     public Page<Autorisation> mine(Long userId, Pageable p) {
-        return repository.findByCollaborateurId(userId, p);
+        return mine(userId, List.of(), null, p);
+    }
+
+    /** « Mes demandes » avec le filtre État et la recherche du panneau ({@code null} = sans filtre). */
+    @Transactional(readOnly = true)
+    public Page<Autorisation> mine(Long userId, List<DemandeEtat> etats, String search, Pageable p) {
+        String q = nameSearch.normalise(search);
+        return repository.findMine(userId, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
     public Page<Autorisation> managerQueue(Long managerId, DemandeEtat etat, Pageable p) {
-        return repository.findForManager(managerId, etat, p);
+        return managerQueue(managerId, one(etat), null, p);
+    }
+
+    /** File de l'approbateur ; {@code search} = nom du collaborateur ou motif, sur toute la file. */
+    @Transactional(readOnly = true)
+    public Page<Autorisation> managerQueue(Long managerId, List<DemandeEtat> etats, String search, Pageable p) {
+        String q = nameSearch.normalise(search);
+        return repository.findForManager(managerId, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
     public Page<Autorisation> team(Long managerId, DemandeEtat etat, Pageable p) {
+        return team(managerId, one(etat), null, p);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<Autorisation> team(Long managerId, List<DemandeEtat> etats, String search, Pageable p) {
         List<Long> ids = approvers.subordinateUserIds(managerId);
-        return ids.isEmpty() ? Page.empty(p) : repository.findForEmployees(ids, etat, p);
+        String q = nameSearch.normalise(search);
+        return ids.isEmpty() ? Page.empty(p) : repository.findForEmployees(ids, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
@@ -451,9 +476,27 @@ public class AutorisationService {
     /** {@code paysIds} : drapeaux de la navbar ; vide = tout le périmètre (comportement d'avant). */
     @Transactional(readOnly = true)
     public Page<Autorisation> global(List<Long> paysIds, DemandeEtat etat, LocalDate from, LocalDate to, Pageable p) {
+        return global(paysIds, one(etat), from, to, null, p);
+    }
+
+    /** Vue globale ; {@code search} = nom du collaborateur ou motif, appliqué avant la pagination. */
+    @Transactional(readOnly = true)
+    public Page<Autorisation> global(List<Long> paysIds, List<DemandeEtat> etats, LocalDate from, LocalDate to,
+                             String search, Pageable p) {
         int[] all = new int[1];
         List<Long> ids = globalScope(paysIds, all);
-        return repository.findGlobal(all[0], ids, etat, from, to, p);
+        String q = nameSearch.normalise(search);
+        return repository.findGlobal(all[0], ids, etats(etats).all(), etats(etats).valuesOrPlaceholder(), from, to, q, nameSearch.ids(q), p);
+    }
+
+    /** États cochés dans le panneau Filtres (plusieurs possibles, 2026-12-29) ; vide = tous. */
+    private static InFilter<DemandeEtat> etats(List<DemandeEtat> etats) {
+        return InFilter.of(etats, DemandeEtat.EN_ATTENTE);
+    }
+
+    /** Un seul état (anciennes signatures) en liste ; {@code null} = aucun filtre. */
+    private static List<DemandeEtat> one(DemandeEtat etat) {
+        return etat == null ? List.of() : List.of(etat);
     }
 
     /**

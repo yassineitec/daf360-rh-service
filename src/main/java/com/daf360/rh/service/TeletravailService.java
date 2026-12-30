@@ -2,6 +2,7 @@ package com.daf360.rh.service;
 
 import com.daf360.rh.domain.LeaveRequest;
 import com.daf360.rh.domain.Teletravail;
+import com.daf360.rh.common.InFilter;
 import com.daf360.rh.domain.enums.DemandeEtat;
 import com.daf360.rh.domain.enums.LeaveCategory;
 import com.daf360.rh.dto.teletravail.TeletravailCreate;
@@ -69,6 +70,8 @@ public class TeletravailService {
     private static final BigDecimal HALF = new BigDecimal("0.5");
 
     private final TeletravailRepository repository;
+    /** Barre de recherche : nom du collaborateur → ids (même règle que les congés). */
+    private final EmployeeNameSearch nameSearch;
     /** Every step of a request, for the chronology in its detail (see RequestHistoryRecorder). */
     private final com.daf360.rh.history.RequestHistoryRecorder historyRecorder;
     private final LeaveRequestRepository leaveRepository;
@@ -533,18 +536,38 @@ public class TeletravailService {
 
     @Transactional(readOnly = true)
     public Page<Teletravail> mine(Long userId, Pageable p) {
-        return repository.findByCollaborateurId(userId, p);
+        return mine(userId, List.of(), null, p);
+    }
+
+    /** « Mes demandes » avec le filtre État et la recherche du panneau ({@code null} = sans filtre). */
+    @Transactional(readOnly = true)
+    public Page<Teletravail> mine(Long userId, List<DemandeEtat> etats, String search, Pageable p) {
+        String q = nameSearch.normalise(search);
+        return repository.findMine(userId, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
     public Page<Teletravail> managerQueue(Long managerId, DemandeEtat etat, Pageable p) {
-        return repository.findForManager(managerId, etat, p);
+        return managerQueue(managerId, one(etat), null, p);
+    }
+
+    /** File de l'approbateur ; {@code search} = nom du collaborateur ou motif, sur toute la file. */
+    @Transactional(readOnly = true)
+    public Page<Teletravail> managerQueue(Long managerId, List<DemandeEtat> etats, String search, Pageable p) {
+        String q = nameSearch.normalise(search);
+        return repository.findForManager(managerId, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
     public Page<Teletravail> team(Long managerId, DemandeEtat etat, Pageable p) {
+        return team(managerId, one(etat), null, p);
+    }
+
+    @Transactional(readOnly = true)
+    public Page<Teletravail> team(Long managerId, List<DemandeEtat> etats, String search, Pageable p) {
         List<Long> ids = approvers.subordinateUserIds(managerId);
-        return ids.isEmpty() ? Page.empty(p) : repository.findForEmployees(ids, etat, p);
+        String q = nameSearch.normalise(search);
+        return ids.isEmpty() ? Page.empty(p) : repository.findForEmployees(ids, etats(etats).all(), etats(etats).valuesOrPlaceholder(), q, nameSearch.ids(q), p);
     }
 
     @Transactional(readOnly = true)
@@ -555,9 +578,27 @@ public class TeletravailService {
     /** {@code paysIds} : drapeaux de la navbar ; vide = tout le périmètre (comportement d'avant). */
     @Transactional(readOnly = true)
     public Page<Teletravail> global(List<Long> paysIds, DemandeEtat etat, LocalDate from, LocalDate to, Pageable p) {
+        return global(paysIds, one(etat), from, to, null, p);
+    }
+
+    /** Vue globale ; {@code search} = nom du collaborateur ou motif, appliqué avant la pagination. */
+    @Transactional(readOnly = true)
+    public Page<Teletravail> global(List<Long> paysIds, List<DemandeEtat> etats, LocalDate from, LocalDate to,
+                             String search, Pageable p) {
         int[] all = new int[1];
         List<Long> ids = globalScope(paysIds, all);
-        return repository.findGlobal(all[0], ids, etat, from, to, p);
+        String q = nameSearch.normalise(search);
+        return repository.findGlobal(all[0], ids, etats(etats).all(), etats(etats).valuesOrPlaceholder(), from, to, q, nameSearch.ids(q), p);
+    }
+
+    /** États cochés dans le panneau Filtres (plusieurs possibles, 2026-12-29) ; vide = tous. */
+    private static InFilter<DemandeEtat> etats(List<DemandeEtat> etats) {
+        return InFilter.of(etats, DemandeEtat.EN_ATTENTE);
+    }
+
+    /** Un seul état (anciennes signatures) en liste ; {@code null} = aucun filtre. */
+    private static List<DemandeEtat> one(DemandeEtat etat) {
+        return etat == null ? List.of() : List.of(etat);
     }
 
     /**

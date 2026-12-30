@@ -426,7 +426,7 @@ public class CandidateService {
     }
 
     @Transactional(readOnly = true)
-    public Page<CandidateListItem> listCandidates(CandidateStatus status, String stage,
+    public Page<CandidateListItem> listCandidates(List<CandidateStatus> statuses, String stage,
                                                    List<Long> paysIds, String search,
                                                    CandidateListFilter filter, Pageable pageable) {
         // Les pays cochés dans la navbar, croisés avec le périmètre du rôle (OWN / LIST / ALL).
@@ -443,23 +443,27 @@ public class CandidateService {
                 : filter.createdFrom().atStartOfDay(zone).toOffsetDateTime();
         OffsetDateTime createdTo = filter.createdTo() == null ? null
                 : filter.createdTo().plusDays(1).atStartOfDay(zone).toOffsetDateTime();
-        Long demandId = filter.spontaneous() ? null : filter.demandId();
 
-        // A status is the narrower filter and wins; a stage alone is a set of statuses. The
-        // stage query has no ORDER BY of its own (it overrode the list's column sort), so an
-        // unsorted request gets the usual newest-first.
-        boolean byStage = status == null && stage != null && !stage.isBlank();
+        // Les statuts cochés sont le filtre le plus étroit et l'emportent ; une étape seule est
+        // un ensemble de statuts ; ni l'un ni l'autre = tous les statuts.
+        boolean byStage = (statuses == null || statuses.isEmpty()) && stage != null && !stage.isBlank();
+        List<CandidateStatus> wanted = statuses != null && !statuses.isEmpty() ? statuses
+                : byStage ? stageToStatuses(stage) : List.of();
+        // Listes vides : un id fictif pour que `IN` reste valide, le drapeau `all…` désactivant le filtre.
+        List<Long> departmentIds = filter.departmentIds();
+        List<Long> demandIds = filter.demandIds();
+        boolean allDemands = demandIds.isEmpty() && !filter.spontaneous();
         // Sans tri demandé, la liste (avec ou sans étape) montre aussi le plus récent en tête :
-        // searchPaged n'a pas d'ORDER BY, SQL Server rendait l'ordre d'insertion.
+        // la requête n'a pas d'ORDER BY, SQL Server rendait l'ordre d'insertion.
         Pageable stagePage = pageable.getSort().isUnsorted()
                 ? PageRequest.of(pageable.getPageNumber(), pageable.getPageSize(), Sort.by(Sort.Direction.DESC, "createdAt"))
                 : pageable;
-        Page<Candidate> page = byStage
-                ? candidateRepo.searchByStatusesAndSearch(stageToStatuses(stage),
-                        pays.unfiltered(), pays.idsOrPlaceholder(), search,
-                        filter.departmentId(), demandId, filter.spontaneous(), createdFrom, createdTo, stagePage)
-                : candidateRepo.searchPaged(status, pays.unfiltered(), pays.idsOrPlaceholder(), search,
-                        filter.departmentId(), demandId, filter.spontaneous(), createdFrom, createdTo, stagePage);
+        Page<Candidate> page = candidateRepo.searchPaged(
+                wanted.isEmpty(), wanted.isEmpty() ? List.of(CandidateStatus.values()) : wanted,
+                pays.unfiltered(), pays.idsOrPlaceholder(), search,
+                departmentIds.isEmpty(), departmentIds.isEmpty() ? List.of(-1L) : departmentIds,
+                allDemands, demandIds.isEmpty() ? List.of(-1L) : demandIds, filter.spontaneous(),
+                createdFrom, createdTo, stagePage);
 
         Map<Long, String> contractLabels = resolveEmploymentTypeLabels(page.getContent());
         Map<Long, CandidateInterview> nextInterviews = resolveNextInterviews(page.getContent());

@@ -134,10 +134,15 @@ public class CandidateHistoryService {
      * the last {@value #DEFAULT_WINDOW_DAYS} days; at most {@value #GLOBAL_MAX_ROWS} lines.
      */
     public List<CandidateHistoryItem> globalHistory(LocalDate from, LocalDate to) {
+        return globalHistory(from, to, null);
+    }
+
+    /** Same, narrowed to the navbar flags (null / empty = the role's whole scope). */
+    public List<CandidateHistoryItem> globalHistory(LocalDate from, LocalDate to, List<Long> paysIds) {
         LocalDate start = from != null ? from : LocalDate.now(ZoneOffset.UTC).minusDays(DEFAULT_WINDOW_DAYS);
         LocalDate end   = to != null ? to : LocalDate.now(ZoneOffset.UTC);
         if (end.isBefore(start)) { LocalDate t = start; start = end; end = t; }
-        Range range = new Range(scopedCandidateIds(),
+        Range range = new Range(scopedCandidateIds(paysIds),
                 start.minusDays(1).atStartOfDay(), end.plusDays(2).atStartOfDay());
         // Review RH-005: the offer amounts of this tab = RH_HIRE_CANDIDATE, like the board
         // (RH-004) — no longer HR_ONBOARDING / IT_PROVISIONING.
@@ -159,8 +164,14 @@ public class CandidateHistoryService {
      * {@link #globalHistory}, in the shared history shape.
      */
     public List<com.daf360.rh.history.HistoryEntryDto> onboardingHistory(LocalDate from, LocalDate to) {
+        return onboardingHistory(from, to, null);
+    }
+
+    /** Same, narrowed to the navbar flags (null / empty = the role's whole scope). */
+    public List<com.daf360.rh.history.HistoryEntryDto> onboardingHistory(LocalDate from, LocalDate to,
+                                                                          List<Long> paysIds) {
         var w = com.daf360.rh.history.HistorySupport.window(from, to);
-        Range range = new Range(scopedCandidateIds(), w.from(), w.to());
+        Range range = new Range(scopedCandidateIds(paysIds), w.from(), w.to());
         return build(range, true, GLOBAL_MAX_ROWS,
                 d -> "ONBOARDING".equals(d.category) || ONBOARDING_BOUNDARIES.contains(d.action))
                 .stream()
@@ -180,6 +191,17 @@ public class CandidateHistoryService {
                         .subjectGender(h.getCandidateGender())
                         .build())
                 .toList();
+    }
+
+    /**
+     * The candidates of the navbar flags, crossed with the caller's scope (resolvePaysList):
+     * the history tabs then list the same countries as the board / list beside them.
+     * null / empty = the role's whole scope, as before.
+     */
+    private String scopedCandidateIds(List<Long> paysIds) {
+        if (paysIds == null || paysIds.isEmpty()) return scopedCandidateIds();
+        return "SELECT c.id FROM [dbo].[candidates] c WHERE 1 = 1"
+                + com.daf360.rh.history.HistorySupport.paysFilter(tenantService.resolvePaysList(paysIds), "c.pays_id");
     }
 
     /** The candidates the caller may see — same entity scope as the board (PipelineService). */

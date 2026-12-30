@@ -47,6 +47,18 @@ public class HistorySupport {
         return new Window(start.minusDays(1).atStartOfDay(), end.plusDays(2).atStartOfDay());
     }
 
+    /**
+     * {@code " AND col IN (…)"} or nothing — the navbar flags already crossed with the caller's
+     * scope by {@code TenantService.resolvePaysList} (null = no filter, else never empty). The
+     * history tabs use it so they show the same countries as the list next to them.
+     */
+    public static String paysFilter(java.util.List<Long> resolvedPaysIds, String column) {
+        if (resolvedPaysIds == null) return "";
+        if (resolvedPaysIds.isEmpty()) return " AND 1 = 0";
+        return " AND " + column + " IN (" + resolvedPaysIds.stream()
+                .map(String::valueOf).collect(Collectors.joining(",")) + ")";
+    }
+
     /** {@code " AND col IN (…)"}, {@code " AND 1 = 0"} or nothing — the caller's entity scope. */
     public static String paysFilter(PaysScopeContext.Scope scope, String column) {
         if (scope.unfiltered()) return "";

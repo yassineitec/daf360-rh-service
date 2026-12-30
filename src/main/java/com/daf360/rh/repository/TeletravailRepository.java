@@ -74,42 +74,78 @@ public interface TeletravailRepository extends JpaRepository<Teletravail, Long> 
     List<Teletravail> findCommittedFrom(@Param("userId") Long userId, @Param("from") LocalDate from);
 
     // ═══ The queues ══════════════════════════════════════════════════════════
+    // État en multi-sélection (2026-12-29) : `etatsAll = 1` quand rien n'est coché, `etats`
+    // reçoit alors une valeur bouche-trou pour que `IN` reste valide.
 
     Page<Teletravail> findByCollaborateurId(Long collaborateurId, Pageable pageable);
+
+    /** « Mes demandes » avec le filtre État et la recherche (motif) du panneau. */
+    @Query("""
+           SELECT t FROM Teletravail t
+           WHERE  t.collaborateurId = :userId
+             AND  (:etatsAll = 1 OR t.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR t.collaborateurId IN :searchIds
+                   OR LOWER(t.reason) LIKE LOWER(CONCAT('%', :search, '%')))
+           """)
+    Page<Teletravail> findMine(@Param("userId") Long userId,
+                        @Param("etatsAll") int etatsAll,
+                        @Param("etats") List<DemandeEtat> etats,
+                        @Param("search") String search,
+                        @Param("searchIds") List<Long> searchIds,
+                        Pageable pageable);
 
     /** The approver's queue — either slot matches, since either may decide. */
     @Query("""
            SELECT t FROM Teletravail t
            WHERE  (t.responsableId = :managerId OR t.responsableAdjointId = :managerId)
-             AND  (:etat IS NULL OR t.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR t.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR t.collaborateurId IN :searchIds
+                   OR LOWER(t.reason) LIKE LOWER(CONCAT('%', :search, '%')))
            """)
     Page<Teletravail> findForManager(@Param("managerId") Long managerId,
-                                     @Param("etat") DemandeEtat etat,
+                                     @Param("etatsAll") int etatsAll,
+                                     @Param("etats") List<DemandeEtat> etats,
+                                     @Param("search") String search,
+                                     @Param("searchIds") List<Long> searchIds,
                                      Pageable pageable);
 
     /** Country-wide, bounded by the caller's role pays scope (V74). */
     @Query("""
            SELECT t FROM Teletravail t
            WHERE  (:scopeAll = 1 OR t.paysId IN :scopeIds)
-             AND  (:etat IS NULL OR t.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR t.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR t.collaborateurId IN :searchIds
+                   OR LOWER(t.reason) LIKE LOWER(CONCAT('%', :search, '%')))
              AND  (:from IS NULL OR t.dateTeletravail >= :from)
              AND  (:to   IS NULL OR t.dateTeletravail <= :to)
            """)
     Page<Teletravail> findGlobal(@Param("scopeAll") int scopeAll,
                                  @Param("scopeIds") List<Long> scopeIds,
-                                 @Param("etat") DemandeEtat etat,
+                                 @Param("etatsAll") int etatsAll,
+                                 @Param("etats") List<DemandeEtat> etats,
                                  @Param("from") LocalDate from,
                                  @Param("to") LocalDate to,
+                                 @Param("search") String search,
+                                 @Param("searchIds") List<Long> searchIds,
                                  Pageable pageable);
 
     /** Everyone reporting into the caller — the ids are resolved by LeaveApproverService. */
     @Query("""
            SELECT t FROM Teletravail t
            WHERE  t.collaborateurId IN :employeeIds
-             AND  (:etat IS NULL OR t.etatDemande = :etat)
+             AND  (:etatsAll = 1 OR t.etatDemande IN :etats)
+             AND  (:search IS NULL
+                   OR t.collaborateurId IN :searchIds
+                   OR LOWER(t.reason) LIKE LOWER(CONCAT('%', :search, '%')))
            """)
     Page<Teletravail> findForEmployees(@Param("employeeIds") List<Long> employeeIds,
-                                       @Param("etat") DemandeEtat etat,
+                                       @Param("etatsAll") int etatsAll,
+                                       @Param("etats") List<DemandeEtat> etats,
+                                       @Param("search") String search,
+                                       @Param("searchIds") List<Long> searchIds,
                                        Pageable pageable);
 
     @Query("""

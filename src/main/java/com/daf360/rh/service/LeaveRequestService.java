@@ -1,6 +1,7 @@
 package com.daf360.rh.service;
 
 import com.daf360.rh.common.GenderNormalizer;
+import com.daf360.rh.common.InFilter;
 import com.daf360.rh.domain.AbsenceType;
 import com.daf360.rh.domain.LeaveRequest;
 import com.daf360.rh.domain.enums.DemandeEtat;
@@ -470,9 +471,10 @@ public class LeaveRequestService {
      */
     @Transactional
     public BulkApproveResultDto bulkApprove(Long managerId, LocalDate from, LocalDate to,
-                                            Long collaborateurId, String type, String search,
+                                            Long collaborateurId, List<String> types, String search,
                                             List<Long> selectedIds, boolean canSettle) {
         String term = normalise(search);
+        InFilter<String> typeFilter = types(types);
 
         // THE FILTERED SET IS ALWAYS RESOLVED, even when the caller names ids.
         //
@@ -482,7 +484,8 @@ public class LeaveRequestService {
         // intersection, a crafted id list could approve a type configured as hidden from
         // managers, or somebody else's row. Resolving the queue costs one indexed query.
         List<Long> visible = repository.findPendingIdsForManager(managerId, from, to,
-                collaborateurId, type, term, searchIds(term), hiddenFromManagers());
+                collaborateurId, typeFilter.all(), typeFilter.valuesOrPlaceholder(),
+                term, searchIds(term), hiddenFromManagers());
 
         List<Long> ids;
         if (selectedIds == null || selectedIds.isEmpty()) {
@@ -985,12 +988,25 @@ public class LeaveRequestService {
      * rule covers the team history below without being written twice.
      */
     @Transactional(readOnly = true)
-    public Page<LeaveRequest> managerQueue(Long managerId, DemandeEtat etat, LocalDate from, LocalDate to,
-                                           Long collaborateurId, String type, String search,
+    public Page<LeaveRequest> managerQueue(Long managerId, List<DemandeEtat> etats, LocalDate from, LocalDate to,
+                                           Long collaborateurId, List<String> types, String search,
                                            Pageable pageable) {
         String term = normalise(search);
-        return repository.findForManager(managerId, etat, from, to, collaborateurId, type,
-                term, searchIds(term), hiddenFromManagers(), pageable);
+        InFilter<DemandeEtat> e = etats(etats);
+        InFilter<String> t = types(types);
+        return repository.findForManager(managerId, e.all(), e.valuesOrPlaceholder(), from, to, collaborateurId,
+                t.all(), t.valuesOrPlaceholder(), term, searchIds(term), hiddenFromManagers(), pageable);
+    }
+
+    /** États cochés dans le panneau Filtres (plusieurs possibles) ; vide = tous. */
+    private static InFilter<DemandeEtat> etats(List<DemandeEtat> etats) {
+        return InFilter.of(etats, DemandeEtat.EN_ATTENTE);
+    }
+
+    /** Types de congé cochés (codes) ; vide = tous. Les codes vides sont ignorés. */
+    private static InFilter<String> types(List<String> types) {
+        return InFilter.of(types == null ? null
+                : types.stream().filter(s -> s != null && !s.isBlank()).toList(), "__none__");
     }
 
     /** Counts per state across the manager's whole queue — the KPI row, not the page. */
@@ -1009,12 +1025,14 @@ public class LeaveRequestService {
      *
      * Always returns at least the `-1L` placeholder: an empty list makes `IN` invalid in JPQL,
      * and a term that matches nobody must match no rows rather than fail the query.
+     * Capped at 2000 ids like EmployeeNameSearch: the list becomes a JPQL `IN`, and SQL Server
+     * refuses more than 2100 parameters — a one-letter term used to fail the whole list.
      */
     private List<Long> searchIds(String term) {
         if (term == null) return List.of(-1L);
         List<Long> ids = new ArrayList<>();
         jdbcTemplate.query(
-                "SELECT id FROM Users WHERE LOWER(fullName) LIKE ?",
+                "SELECT TOP 2000 id FROM Users WHERE LOWER(fullName) LIKE ? ORDER BY id",
                 ps -> ps.setString(1, "%" + term.toLowerCase() + "%"),
                 rs -> { ids.add(rs.getLong("id")); });
         if (ids.isEmpty()) ids.add(-1L);
@@ -1224,7 +1242,7 @@ public class LeaveRequestService {
     }
 
     @Transactional(readOnly = true)
-    public Page<LeaveRequest> teamHistory(Long managerId, DemandeEtat etat, String type,
+    public Page<LeaveRequest> teamHistory(Long managerId, List<DemandeEtat> etats, List<String> types,
                                           LocalDate from, LocalDate to, Long collaborateurId,
                                           String search, Pageable pageable) {
         List<Long> ids = approvers.subordinateUserIds(managerId);
@@ -1232,7 +1250,10 @@ public class LeaveRequestService {
             return Page.empty(pageable);
         }
         String term = normalise(search);
-        return repository.findForEmployees(ids, etat, type, from, to, collaborateurId,
+        InFilter<DemandeEtat> e = etats(etats);
+        InFilter<String> t = types(types);
+        return repository.findForEmployees(ids, e.all(), e.valuesOrPlaceholder(),
+                t.all(), t.valuesOrPlaceholder(), from, to, collaborateurId,
                 term, searchIds(term), hiddenFromManagers(), pageable);
     }
 
@@ -1253,7 +1274,7 @@ public class LeaveRequestService {
      * this since V74 and the leave module had never been brought in line.
      */
     @Transactional(readOnly = true)
-    public Page<LeaveRequest> global(List<Long> paysIds, DemandeEtat etat, String type, LocalDate from,
+    public Page<LeaveRequest> global(List<Long> paysIds, List<DemandeEtat> etats, List<String> types, LocalDate from,
                                      LocalDate to, Long collaborateurId, String search,
                                      Pageable pageable) {
         // Les drapeaux de la navbar (plusieurs pays possibles), déjà croisés avec le périmètre
@@ -1261,9 +1282,11 @@ public class LeaveRequestService {
         // `paysId` à un seul pays, laissé à null.
         com.daf360.rh.security.PaysFilter pays = paysFilter(paysIds);
         String term = normalise(search);
+        InFilter<DemandeEtat> e = etats(etats);
+        InFilter<String> t = types(types);
         return repository.findGlobal(
                 pays.unfiltered() ? 1 : 0, pays.idsOrPlaceholder(),
-                null, etat, type, from, to, collaborateurId,
+                null, e.all(), e.valuesOrPlaceholder(), t.all(), t.valuesOrPlaceholder(), from, to, collaborateurId,
                 term, searchIds(term), pageable);
     }
 
@@ -1287,16 +1310,18 @@ public class LeaveRequestService {
      * shows the whole company's, which is an audit view and deliberately a deliberate act.
      */
     @Transactional(readOnly = true)
-    public Page<LeaveRequest> settled(Long actorId, boolean mineOnly, List<Long> paysIds, DemandeEtat etat,
-                                      String type, Long collaborateurId, LocalDate from, LocalDate to,
+    public Page<LeaveRequest> settled(Long actorId, boolean mineOnly, List<Long> paysIds, List<DemandeEtat> etats,
+                                      List<String> types, Long collaborateurId, LocalDate from, LocalDate to,
                                       String search, Pageable pageable) {
         // Par pays aussi (2026-11-23) : la vue « toutes les régularisations » montrait celles
         // de toutes les entités, quel que soit le périmètre du rôle.
         com.daf360.rh.security.PaysFilter pays = paysFilter(paysIds);
         String term = normalise(search);
+        InFilter<DemandeEtat> e = etats(etats);
+        InFilter<String> t = types(types);
         return repository.findSettled(mineOnly ? actorId : null,
                 pays.unfiltered() ? 1 : 0, pays.idsOrPlaceholder(),
-                etat, type, collaborateurId, from, to, term, searchIds(term), pageable);
+                e.all(), e.valuesOrPlaceholder(), t.all(), t.valuesOrPlaceholder(), collaborateurId, from, to, term, searchIds(term), pageable);
     }
 
     @Transactional(readOnly = true)

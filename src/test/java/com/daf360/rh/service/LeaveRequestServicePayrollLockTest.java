@@ -190,7 +190,7 @@ class LeaveRequestServicePayrollLockTest {
     @Test
     void bulkApprove_opensAndClosesTheGuardBatch() {
         when(absenceTypes.findCodesHiddenFromManagers()).thenReturn(List.of());
-        when(repository.findPendingIdsForManager(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(repository.findPendingIdsForManager(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
                 .thenReturn(List.of(1L, 2L, 3L));
         for (long i = 1; i <= 3; i++) when(repository.findById(i)).thenReturn(Optional.of(leave(i, DemandeEtat.EN_ATTENTE)));
         BulkApproveResultDto r = service.bulkApprove(5L, null, null, null, null, null, null, false);
@@ -235,7 +235,7 @@ class LeaveRequestServicePayrollLockTest {
     @Test
     void bulkApprove_skipsLockedRequests_andApprovesTheRest() {
         when(absenceTypes.findCodesHiddenFromManagers()).thenReturn(List.of());
-        when(repository.findPendingIdsForManager(any(), any(), any(), any(), any(), any(), any(), any()))
+        when(repository.findPendingIdsForManager(any(), any(), any(), any(), anyInt(), any(), any(), any(), any()))
                 .thenReturn(List.of(1L, 2L, 3L));
         LeaveRequest l1 = leave(1L, DemandeEtat.EN_ATTENTE);
         LeaveRequest l2 = leave(2L, DemandeEtat.EN_ATTENTE);

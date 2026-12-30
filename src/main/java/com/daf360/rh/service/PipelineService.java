@@ -402,12 +402,23 @@ public class PipelineService {
     /**
      * Every ARCHIVED candidature, newest first, with the reason — the board's « Archivés »
      * column. Scoped to the caller's entity like the candidate list (an admin sees all).
-     * Capped: an archive grows forever and the board is not the place to page through it.
+     * Not capped any more (was TOP 300, 2026-12-29): the « Archivés » tab searches, filters and
+     * counts on the client, so a cap silently hid the older archives from all of them.
      */
     public List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto> getArchived() {
+        return getArchived(null);
+    }
+
+    /**
+     * Same, narrowed to the navbar flags (null / empty = the role's whole scope, crossed by
+     * resolvePaysList): the tab lists the countries the rest of the page shows.
+     */
+    public List<com.daf360.rh.dto.pipeline.ArchivedCandidateDto> getArchived(List<Long> requestedPaysIds) {
+        String paysSql = requestedPaysIds == null || requestedPaysIds.isEmpty()
+                ? scopeFilter("c.pays_id")
+                : com.daf360.rh.history.HistorySupport.paysFilter(tenantService.resolvePaysList(requestedPaysIds), "c.pays_id");
         String sql = """
-            SELECT TOP 300
-                   c.id, c.first_name, c.last_name, c.gender, c.applied_position, c.email_personal,
+            SELECT c.id, c.first_name, c.last_name, c.gender, c.applied_position, c.email_personal,
                    c.recruitment_demand_id AS demand_id,
                    COALESCE(NULLIF(LTRIM(RTRIM(rd.job_exact_title)), ''), rd.job_title) AS demand_title,
                    c.archive_reason, c.archive_note, c.archived_from_status, c.rejection_reason,
@@ -417,7 +428,7 @@ public class PipelineService {
               LEFT JOIN [dbo].[recruitment_demands] rd ON rd.id = c.recruitment_demand_id
               LEFT JOIN [dbo].[Users] u ON u.id = c.archived_by
              WHERE c.status = 'ARCHIVED'
-            """ + scopeFilter("c.pays_id") + """
+            """ + paysSql + """
 
               ORDER BY COALESCE(c.archived_at, c.updated_at, c.created_at) DESC
             """;

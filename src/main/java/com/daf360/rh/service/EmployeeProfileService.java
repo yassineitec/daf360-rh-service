@@ -607,8 +607,8 @@ public class EmployeeProfileService {
 
     /**
      * Les cartes KPI de /rh/profiles, comptées sur exactement le même périmètre que
-     * {@link #listAllEmployees} — même clause WHERE. Le contrôleur ne remplit que le pays :
-     * les cartes suivent le filtre pays de la liste, et aucun autre.
+     * {@link #listAllEmployees} — même clause WHERE, mêmes critères (pays, recherche et
+     * filtres du panneau) : les cartes comptent tout le résultat filtré, toutes pages comprises.
      *
      * <p>« Arrivées récentes » : embauchés sur les 3 derniers mois, aujourd'hui compris. Une
      * date d'embauche future (contrat signé, personne pas encore arrivée) n'en fait pas partie.
@@ -660,8 +660,12 @@ public class EmployeeProfileService {
         // portée (clause ajoutée en plus de celle du jeton).
         List<Long> paysIds = filter.getPaysIds() == null ? List.of()
                 : filter.getPaysIds().stream().filter(java.util.Objects::nonNull).distinct().toList();
-        String status     = (filter.getStatus() != null && !filter.getStatus().isBlank())
-                            ? filter.getStatus() : null;
+        // Multi-sélection (2026-12-29) : chaque filtre est une liste « l'une OU l'autre ».
+        // Le champ unique historique est fusionné dedans, pour les appelants qui l'envoient encore.
+        List<String> statuses    = filterValues(filter.getStatuses(),    filter.getStatus());
+        List<String> departments = filterValues(filter.getDepartments(), filter.getDepartment());
+        List<String> grades      = filterValues(filter.getGrades(),      filter.getGrade());
+        List<String> contracts   = filterValues(filter.getContracts(),   filter.getContract());
         // Par défaut la liste ne montre que les personnes EN SERVICE. Les quatre autres
         // statuts décrivent quelqu'un qui n'est pas (ou plus) à son poste :
         // PRE_ONBOARDING n'a pas encore commencé, OFFBOARDING/TERMINATED/ARCHIVED sont
@@ -671,13 +675,7 @@ public class EmployeeProfileService {
         // `IS NULL` reste admis : la jointure sur employee_profiles est un LEFT JOIN, et
         // 155 comptes actifs n'ont pas de fiche RH alors que ce sont de vraies personnes
         // (voir UserScope). Les exclure ici viderait la moitié de l'annuaire.
-        boolean inServiceOnly = status == null && !filter.isIncludeInactive();
-        String department = (filter.getDepartment() != null && !filter.getDepartment().isBlank())
-                            ? filter.getDepartment().trim() : null;
-        String grade      = (filter.getGrade() != null && !filter.getGrade().isBlank())
-                            ? filter.getGrade().trim() : null;
-        String contract   = (filter.getContract() != null && !filter.getContract().isBlank())
-                            ? filter.getContract().trim() : null;
+        boolean inServiceOnly = statuses.isEmpty() && !filter.isIncludeInactive();
         String matriculeLike = (filter.getMatricule() != null && !filter.getMatricule().isBlank())
                             ? "%" + filter.getMatricule().trim() + "%" : null;
         java.time.LocalDate hireFrom = filter.getHireDateFrom();
@@ -689,36 +687,52 @@ public class EmployeeProfileService {
             // profile requirement: 155 active users have no HR file and nearly all are real
             // (the DRH and the PDG among them) — see UserScope.
             "AND " + UserScope.realPeople("u") + " " +
-            (searchLike != null ? "AND (u.fullName LIKE ? OR u.username LIKE ?) " : "") +
+            // Recherche « nom ou matricule » (barres des écrans paie) : nom, identifiant et
+            // matricule cabinet, sans tenir compte des accents ni de la casse. L'e-mail aussi :
+            // c'est ce que promet la barre de /rh/profiles (« nom, email… »), et la colonne
+            // affichée sous le nom.
+            (searchLike != null ? "AND (u.fullName COLLATE Latin1_General_CI_AI LIKE ? "
+                                  + "OR u.username COLLATE Latin1_General_CI_AI LIKE ? "
+                                  + "OR u.email COLLATE Latin1_General_CI_AI LIKE ? "
+                                  + "OR ep.payroll_matricule COLLATE Latin1_General_CI_AI LIKE ?) " : "") +
             (scope.unfiltered() ? "" : "AND u.pays_id IN (" + placeholders(scope.paysIds().size()) + ") ") +
             (paysId     != null ? "AND u.pays_id = ? " : "") +
             (!paysIds.isEmpty() ? "AND u.pays_id IN (" + placeholders(paysIds.size()) + ") " : "") +
-            (status     != null ? "AND ep.lifecycle_status = ? " : "") +
+            (!statuses.isEmpty() ? "AND ep.lifecycle_status IN (" + placeholders(statuses.size()) + ") " : "") +
             (inServiceOnly ? "AND (ep.lifecycle_status IS NULL OR ep.lifecycle_status IN "
                              + "('ACTIVE','ON_LEAVE','ON_MISSION')) " : "") +
             (matriculeLike != null ? "AND ep.payroll_matricule LIKE ? " : "") +
-            (department != null ? "AND d.label_fr = ? " : "") +
-            (grade      != null ? "AND g.label_fr = ? " : "") +
-            (contract   != null ? "AND " + com.daf360.rh.lists.ContractTypeRefs.sqlCode("ep", "ctv") + " = ? " : "") +
+            (!departments.isEmpty() ? "AND d.label_fr IN (" + placeholders(departments.size()) + ") " : "") +
+            (!grades.isEmpty()      ? "AND g.label_fr IN (" + placeholders(grades.size()) + ") " : "") +
+            (!contracts.isEmpty()   ? "AND " + com.daf360.rh.lists.ContractTypeRefs.sqlCode("ep", "ctv")
+                                      + " IN (" + placeholders(contracts.size()) + ") " : "") +
             (hireFrom   != null ? "AND ep.hire_date >= ? " : "") +
             (hireTo     != null ? "AND ep.hire_date <= ? " : "");
 
         List<Object> args = new ArrayList<>();
-        if (searchLike != null) { args.add(searchLike); args.add(searchLike); }
+        if (searchLike != null) { args.add(searchLike); args.add(searchLike); args.add(searchLike); args.add(searchLike); }
         // Même ordre que les clauses ci-dessus : la requête est assemblée à la main, et
         // un décalage ici filtrerait sur la mauvaise colonne sans lever d'erreur SQL.
         if (!scope.unfiltered()) { args.addAll(scope.paysIds()); }
         if (paysId     != null) { args.add(paysId); }
         if (!paysIds.isEmpty()) { args.addAll(paysIds); }
-        if (status     != null) { args.add(status); }
+        args.addAll(statuses);
         if (matriculeLike != null) { args.add(matriculeLike); }
-        if (department != null) { args.add(department); }
-        if (grade      != null) { args.add(grade); }
-        if (contract   != null) { args.add(contract); }
+        args.addAll(departments);
+        args.addAll(grades);
+        args.addAll(contracts);
         if (hireFrom   != null) { args.add(java.sql.Date.valueOf(hireFrom)); }
         if (hireTo     != null) { args.add(java.sql.Date.valueOf(hireTo)); }
 
         return new EmployeeWhere(baseWhere, args);
+    }
+
+    /** The list values plus the legacy single value, trimmed, blanks and duplicates dropped. */
+    private static List<String> filterValues(List<String> many, String one) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        if (many != null) many.forEach(v -> { if (v != null && !v.isBlank()) out.add(v.trim()); });
+        if (one != null && !one.isBlank()) out.add(one.trim());
+        return new ArrayList<>(out);
     }
 
     // ── Filter options for profile list dropdowns ─────────────────────────────

@@ -91,8 +91,9 @@ public class OffboardingController {
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
                     iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate from,
             @RequestParam(required = false) @org.springframework.format.annotation.DateTimeFormat(
-                    iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to) {
-        return offboardingHistoryService.history(reason, from, to);
+                    iso = org.springframework.format.annotation.DateTimeFormat.ISO.DATE) java.time.LocalDate to,
+            @RequestParam(required = false) List<Long> paysId) {   // drapeaux de la navbar
+        return offboardingHistoryService.history(reason, from, to, paysId);
     }
 
     @GetMapping("/api/hr/offboarding/{instanceId}")

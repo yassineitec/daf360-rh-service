@@ -49,7 +49,8 @@ public class AuditSearchRepository {
             String source,
             Collection<String> actions,
             Collection<String> entityTypes,
-            String actor,
+            /** Acteurs cochés (multi-sélection) ; {@link #SYSTEM_ACTOR} = « aucun utilisateur ». Vide = tous. */
+            Collection<String> actors,
             /** null = no country filter (whole perimeter). */
             Collection<Long> paysIds
     ) {}
@@ -184,13 +185,18 @@ public class AuditSearchRepository {
             p.addValue("entityTypes", c.entityTypes());
             w.add("entityType IN (:entityTypes)");
         }
-        if (c.actor() != null && !c.actor().isBlank()) {
-            if (SYSTEM_ACTOR.equals(c.actor())) {
-                w.add("(actor IS NULL OR LTRIM(actor) = '')");
-            } else {
-                p.addValue("actor", c.actor());
-                w.add("actor = :actor");
+        if (c.actors() != null && !c.actors().isEmpty()) {
+            // Plusieurs acteurs : OU entre eux ; « Système » = acteur vide.
+            List<String> named = c.actors().stream()
+                    .filter(a -> a != null && !a.isBlank() && !SYSTEM_ACTOR.equals(a))
+                    .toList();
+            List<String> anyOf = new ArrayList<>();
+            if (c.actors().contains(SYSTEM_ACTOR)) anyOf.add("actor IS NULL OR LTRIM(actor) = ''");
+            if (!named.isEmpty()) {
+                p.addValue("actors", named);
+                anyOf.add("actor IN (:actors)");
             }
+            if (!anyOf.isEmpty()) w.add("(" + String.join(" OR ", anyOf) + ")");
         }
         if (c.paysIds() != null && !c.paysIds().isEmpty()) {
             p.addValue("paysIds", c.paysIds());
