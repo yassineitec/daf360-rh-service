@@ -37,6 +37,13 @@ public enum NotificationRecipientMode {
      */
     PERMISSION,
 
+    /**
+     * Every active user holding `permission_code` whose role may SEE the event's country
+     * (Roles.pays_scope_mode, V74), wherever they are based — a group approver of another
+     * country included. {@link #PERMISSION} only reaches the users of the country itself.
+     */
+    PERMISSION_GLOBAL,
+
 
     /**
      * The single user the event is ABOUT — `RoutingContext.subjectUserId`.
@@ -69,6 +76,11 @@ public enum NotificationRecipientMode {
         } catch (IllegalArgumentException ex) {
             return ALL;
         }
+    }
+
+    /** True when the recipient is named by a permission code, not by a role. */
+    public boolean isPermissionBased() {
+        return this == PERMISSION || this == PERMISSION_GLOBAL;
     }
 
     /** True when this mode needs no role and no permission — it resolves from the context. */

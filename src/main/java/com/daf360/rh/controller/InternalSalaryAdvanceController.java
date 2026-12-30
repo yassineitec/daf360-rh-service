@@ -97,7 +97,8 @@ public class InternalSalaryAdvanceController {
     /**
      * Dispatches one notification from another service through the routing engine — the
      * salary-advance events (payroll-service), the payroll closing events PAYROLL_PERIOD_* /
-     * PAYROLL_CLOSING_* (payroll-service) and the TIMESHEET_* events (timesheet app, V131).
+     * PAYROLL_CLOSING_* (payroll-service), the TIMESHEET_* events (timesheet app, V131) and the
+     * budget / P&L approval events FACT_BUDGET_* / FACT_PL_REPORT_* (facturation-service, V175).
      * Fire-and-forget on this side too: the engine is async and never throws, so the caller's
      * own transaction is never at the mercy of a mail server.
      */
@@ -108,6 +109,7 @@ public class InternalSalaryAdvanceController {
         requireInternalKey(key);
         String code = req.eventCode();
         NotificationEntityType kind;
+        String link = null;
         // Only these families: this endpoint must not become a way for any holder of the
         // key to notify anyone about anything.
         if (code != null && code.startsWith("SALARY_ADVANCE_")) {
@@ -116,6 +118,11 @@ public class InternalSalaryAdvanceController {
             // Payroll closing reminders and the auto-close notice (payroll closure step 3).
             // The kind is fixed here, never taken from the request.
             kind = NotificationEntityType.PAYROLL_PERIOD;
+        } else if (code != null && (code.startsWith("FACT_BUDGET_") || code.startsWith("FACT_PL_REPORT_"))) {
+            kind = code.startsWith("FACT_BUDGET_")
+                ? NotificationEntityType.FINANCE_BUDGET : NotificationEntityType.FINANCE_PL_REPORT;
+            // Only the reporting pages: the caller cannot point an alert anywhere else.
+            if (req.link() != null && req.link().startsWith("/finance/reporting/")) link = req.link();
         } else if (code != null && code.startsWith("TIMESHEET_")) {
             // The timesheet names the list to open; anything but its own kinds is refused, so
             // it cannot point an alert at an RH record.
@@ -134,6 +141,7 @@ public class InternalSalaryAdvanceController {
                 .templateVars(req.templateVars() == null ? Map.of() : req.templateVars())
                 .entityType(kind)
                 .entityId(req.entityId())
+                .link(link)
                 .build());
     }
 
@@ -228,7 +236,8 @@ public class InternalSalaryAdvanceController {
     /**
      * {@code entityType} and {@code actorUserId} are optional (payroll sends neither): the
      * kind is only read for TIMESHEET_* events, and the actor is left out of the audience so a
-     * manager approving their own entries is not told about it.
+     * manager approving their own entries is not told about it. {@code link} is only read for
+     * the finance approval events.
      */
     public record NotificationRequest(
             String              eventCode,
@@ -237,6 +246,7 @@ public class InternalSalaryAdvanceController {
             Long                entityId,
             Map<String, String> templateVars,
             String              entityType,
-            Long                actorUserId
+            Long                actorUserId,
+            String              link
     ) {}
 }

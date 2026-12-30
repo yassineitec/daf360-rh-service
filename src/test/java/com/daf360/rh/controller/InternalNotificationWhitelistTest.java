@@ -30,7 +30,7 @@ class InternalNotificationWhitelistTest {
 
     private static InternalSalaryAdvanceController.NotificationRequest req(String code, String entityType) {
         return new InternalSalaryAdvanceController.NotificationRequest(
-                code, 178L, null, 42L, Map.of("month", "11/2026"), entityType, null);
+                code, 178L, null, 42L, Map.of("month", "11/2026"), entityType, null, null);
     }
 
     private RoutingContext dispatched() {
@@ -60,6 +60,23 @@ class InternalNotificationWhitelistTest {
         controller.notify(req("SALARY_ADVANCE_APPROVED", null), "k");
         controller.notify(req("TIMESHEET_REJECTED", "TIMESHEET_REJECTED"), "k");
         verify(routing, times(2)).resolveAndDispatch(any());
+    }
+
+    @Test
+    void financeApprovals_areAccepted_withTheirOwnKindAndOnlyAReportingLink() {
+        controller.notify(new InternalSalaryAdvanceController.NotificationRequest("FACT_BUDGET_SUBMITTED", 178L, 7L, 5L,
+                Map.of(), "CANDIDATE", 7L, "/finance/reporting/budget?paysId=178&year=2026"), "k");
+        RoutingContext c = dispatched();
+        assertThat(c.getEntityType()).isEqualTo(NotificationEntityType.FINANCE_BUDGET);
+        assertThat(c.getLink()).isEqualTo("/finance/reporting/budget?paysId=178&year=2026");
+        assertThat(c.getActorUserId()).isEqualTo(7L);
+
+        clearInvocations(routing);
+        controller.notify(new InternalSalaryAdvanceController.NotificationRequest("FACT_PL_REPORT_ENDORSED", 178L, 7L, 9L,
+                Map.of(), null, 8L, "https://example.com/x"), "k");
+        c = dispatched();
+        assertThat(c.getEntityType()).isEqualTo(NotificationEntityType.FINANCE_PL_REPORT);
+        assertThat(c.getLink()).isNull();
     }
 
     @Test
