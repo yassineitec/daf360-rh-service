@@ -1,5 +1,6 @@
 package com.daf360.rh.service;
 
+import com.daf360.rh.common.UserScope;
 import com.daf360.rh.domain.enums.ApproverResolutionStrategy;
 import com.daf360.rh.dto.leave.LeaveApproverDto;
 import lombok.RequiredArgsConstructor;
@@ -157,6 +158,35 @@ public class LeaveApproverService {
               + "WHERE u.id IN (" + placeholders + ")",
                 Long.class, args));
         return all.stream().filter(a -> allowed.contains(a.userId())).toList();
+    }
+
+    /**
+     * Everyone who holds a permission and whose country scope covers this employee, wherever
+     * they sit in the role tree — HR for a pointage correction, not the line manager.
+     *
+     * Same country rule as the token's scope and as NotificationRoutingService: ALL, the
+     * role's list, else the holder's own country. The employee is never in the list.
+     */
+    @Transactional(readOnly = true)
+    public List<LeaveApproverDto> permissionHoldersFor(Long userId, String permission) {
+        String sql = """
+                SELECT DISTINCT u.id, u.fullName, COALESCE(u.email, u.username) AS email,
+                       ro.frenchName AS role_name
+                FROM Users u
+                JOIN Roles ro ON ro.id = u.role_id AND (ro.deleted = 0 OR ro.deleted IS NULL)
+                JOIN RolePermissions rp ON rp.role_id = ro.id AND rp.permission = ?
+                JOIN Users e ON e.id = ?
+                WHERE u.isActive = 1
+                  AND u.id <> e.id
+                  AND (
+                        ro.pays_scope_mode = 'ALL'
+                     OR (ro.pays_scope_mode = 'LIST' AND EXISTS (
+                            SELECT 1 FROM RolePaysScope s WHERE s.role_id = ro.id AND s.pays_id = e.pays_id))
+                     OR (u.pays_id = e.pays_id AND NOT (ro.pays_scope_mode = 'LIST' AND EXISTS (
+                            SELECT 1 FROM RolePaysScope s2 WHERE s2.role_id = ro.id)))
+                  )
+                  AND """ + " " + UserScope.realPeople("u") + " ORDER BY u.fullName";
+        return jdbcTemplate.query(sql, this::approverRow, permission, userId);
     }
 
     /** Rule 3 — see {@link #EGYPT_ISO}. Returns empty for every other country. */

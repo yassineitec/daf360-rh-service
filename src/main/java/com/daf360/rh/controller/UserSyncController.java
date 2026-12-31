@@ -166,6 +166,17 @@ public class UserSyncController {
         return leaveApprovers.approversWithPermission(userId, permission);
     }
 
+    /**
+     * Who holds {@code permission} for this user's country, hierarchy ignored. Used by pointage
+     * to send a régularisation to HR (permission=POINTAGE_MANAGE_ENTRIES).
+     */
+    @GetMapping("/users/{userId}/permission-holders")
+    public List<LeaveApproverDto> permissionHoldersForUser(
+            @PathVariable Long userId,
+            @RequestParam String permission) {
+        return leaveApprovers.permissionHoldersFor(userId, permission);
+    }
+
     @GetMapping("/users/{userId}/managers")
     public List<UserForSyncDto> managersForUser(@PathVariable Long userId) {
         String sql = """
